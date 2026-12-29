@@ -254,6 +254,28 @@ static void testCalibration()
     check(!m2.feedCalibrationSample(pt(nan, 0.0)) && m2.mapToZone(pt(nan, 0.0)) == GazeZone::NONE,
           "非有限注视点既不参与标定也不映射");
     check(!m2.applyCalibration() && m2.isCalibrated(), "重标定失败时保留已有映射");
+
+    GazeMapper iris;
+    iris.setIrisCoordinates(true);
+    iris.setSamplesPerAnchor(2);
+    iris.beginCalibration();
+    iris.feedCalibrationSample(pt(-0.9, 0.9));
+    iris.retryCurrentTarget();
+    check(iris.calibrationProgress() == 0.0 && iris.calibrationTarget() == GazeZone::ZONE_0,
+          "丢检间隔过长时清空当前点，不跳过目标");
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            const auto sample = pt((c - 1) * 0.005, (r - 1) * 0.0035);
+            iris.feedCalibrationSample(sample);
+            iris.feedCalibrationSample(sample);
+        }
+    }
+    check(iris.applyCalibration() && iris.mapToZone(pt(-0.005, -0.0035)) == GazeZone::ZONE_0,
+          "低噪微小量程的虹膜标定仍能区分 1 号格");
+    check(iris.saveCalibration(path, true) && !m2.loadCalibration(path),
+          "虹膜标定不会加载到旧版 Haar 坐标");
+    check(!iris.loadCalibration(path) && iris.loadCalibration(path, true),
+          "虹膜标定须通过对应坐标版本读回");
     std::remove(path.c_str());
 }
 
@@ -294,6 +316,11 @@ static void testDegradedHold()
 // ---------------------------------------------------------------------------
 int main()
 {
+    GazeStateTracker delayed(1000, 3);
+    delayed.update(GazeZone::ZONE_0, true, 0);
+    delayed.update(GazeZone::ZONE_0, true, 100);
+    check(delayed.update(GazeZone::ZONE_0, true, 1500) == TrackStatus::GAZING &&
+          delayed.holdProgress() < 0.2, "缺少画面的卡顿间隔不推进确认计时");
     std::printf("======== EyeGazePassword 业务逻辑单元测试 ========\n");
     testMapper();
     testTracker();

@@ -235,9 +235,10 @@ void UIProvider::render(cv::Mat& canvas, const UIState& state)
     // 版式：顶部调试信息区 | 中部九宫格 | 底部状态栏
     // （原 demo 把宫格直接压在画面正中，会盖住调试文字和人脸框，这里分开）
     const int availH = canvas.rows - statusBarH_ - topStripH_;
-    const int gs = std::min(canvas.cols, availH) * 85 / 100;
-    layoutGrid(cv::Rect((canvas.cols - gs) / 2,
-                        topStripH_ + (availH - gs) / 2, gs, gs));
+    const int gridWidth = std::min(canvas.cols * 78 / 100, availH * 165 / 100);
+    const int gridHeight = availH * 85 / 100;
+    layoutGrid(cv::Rect((canvas.cols - gridWidth) / 2,
+                       topStripH_ + (availH - gridHeight) / 2, gridWidth, gridHeight));
 
     // 宫格永远画出来（用户反馈"没检到脸时看不到格子"）；没人脸时压暗并提示
     drawGrid(canvas, state);

@@ -196,6 +196,13 @@ bool GazeMapper::feedCalibrationSample(const GazePoint& p)
     return false;
 }
 
+void GazeMapper::retryCurrentTarget()
+{
+    if (!calibrating_ || calibTargetIdx_ >= 9) return;
+    anchors_[static_cast<std::size_t>(calibTargetIdx_)] = Anchor{};
+    calibSamples_ = 0;
+}
+
 bool GazeMapper::applyCalibration()
 {
     // 注意：所有失败分支都必须把 calibrating_ 置 false，
@@ -250,7 +257,9 @@ bool GazeMapper::configureSpatial(const std::array<GazePoint, 9>& centers)
     if (!(rowY[0] < rowY[1] && rowY[1] < rowY[2])) return false;
     const double scaleX = (colX[2] - colX[0]) * 0.5;
     const double scaleY = (rowY[2] - rowY[0]) * 0.5;
-    if (scaleX < 0.006 || scaleY < 0.004) return false;
+    const double minimumX = irisCoordinates_ ? 0.0035 : 0.006;
+    const double minimumY = irisCoordinates_ ? 0.0030 : 0.004;
+    if (scaleX < minimumX || scaleY < minimumY) return false;
     for (std::size_t i = 0; i < centers.size(); ++i) {
         for (std::size_t j = i + 1; j < centers.size(); ++j) {
             const double dx = (centers[i].x - centers[j].x) / scaleX;
@@ -316,7 +325,7 @@ std::string GazeMapper::calibrationReport() const
     return ss.str();
 }
 
-bool GazeMapper::saveCalibration(const std::string& path) const
+bool GazeMapper::saveCalibration(const std::string& path, bool iris) const
 {
     if (!calibrated_ || xSplit_.size() != 2 || ySplit_.size() != 2) return false;
     std::ofstream out(path.c_str());
@@ -324,7 +333,7 @@ bool GazeMapper::saveCalibration(const std::string& path) const
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
     if (spatialCalibrated_) {
-        out << "# EyeGazePassword calibration v3\n";
+        out << (iris ? "# EyeGazePassword calibration v4 iris\n" : "# EyeGazePassword calibration v3\n");
         for (const auto& center : centers_) out << center.x << ' ' << center.y << '\n';
         out.close();
         return !out.fail();
@@ -337,7 +346,7 @@ bool GazeMapper::saveCalibration(const std::string& path) const
     return !out.fail();
 }
 
-bool GazeMapper::loadCalibration(const std::string& path)
+bool GazeMapper::loadCalibration(const std::string& path, bool iris)
 {
     std::ifstream in(path.c_str());
     if (!in.is_open()) return false;
@@ -345,7 +354,10 @@ bool GazeMapper::loadCalibration(const std::string& path)
 
     std::string header;
     std::getline(in, header);
-    if (header == "# EyeGazePassword calibration v3" || header == "# EyeGazePassword calibration v3\r") {
+    if (!header.empty() && header.back() == '\r') header.pop_back();
+    const bool irisProfile = header == "# EyeGazePassword calibration v4 iris";
+    if (iris != irisProfile) return false;
+    if (irisProfile || header == "# EyeGazePassword calibration v3") {
         std::array<GazePoint, 9> centers{};
         for (auto& center : centers) {
             if (!(in >> center.x >> center.y) || !std::isfinite(center.x) || !std::isfinite(center.y) ||

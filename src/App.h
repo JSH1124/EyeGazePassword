@@ -57,6 +57,7 @@ private:
 
         // ---- E1 九点标定 ----
         bool        calibrate   = false;    // --calibrate 启动即进入九点标定
+        bool        useIris     = true;
         int         calibSamples = 15;      // 每个点采样帧数
         std::string loadCalib;              // --load-calib  读入已有标定
         std::string saveCalib;              // --save-calib  标定完成后保存

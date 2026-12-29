@@ -160,6 +160,8 @@ bool App::parseArgs(int argc, char** argv, Options& opt) const
             opt.fullscreen = true;
         } else if (a == "--calibrate") {
             opt.calibrate = true;
+        } else if (a == "--haar") {
+            opt.useIris = false;
         } else if (a == "--calib-samples") {
             const char* v = next("--calib-samples");
             if (!v) return false;
@@ -266,6 +268,7 @@ int App::run(int argc, char** argv)
             << "  --headless       视频或模拟模式不打开窗口，输出帧统计\n"
             << "  --password-mode  启动即进入密码模式\n"
             << "  --calibrate      启动即进入九点标定（E1）\n"
+            << "  --haar           使用 Haar 眼框作为旧版对照\n"
             << "  --calib-samples N 每个标定点采样帧数（默认 15）\n"
             << "  --load-calib P   读入已有标定文件\n"
             << "  --save-calib P   标定完成后保存到文件\n"
@@ -295,6 +298,7 @@ int App::run(int argc, char** argv)
     }
 
     // ---- 1) 检测器（App 只认 IGazeDetector 接口）----
+    bool usesIris = false;
     if (opt.simulate) {
         FakeDetector* fake = new FakeDetector();
         if (opt.calibrate) {
@@ -313,6 +317,7 @@ int App::run(int argc, char** argv)
         p.gain        = opt.gain;
         p.smoothAlpha = opt.smooth;
         ed->setCalibParam(p);
+        ed->setUseIris(opt.useIris);
         detector_.reset(ed);
 
         const std::string cascadeDir = findCascadeDir();
@@ -323,6 +328,8 @@ int App::run(int argc, char** argv)
             return 1;
         }
         std::cout << "[INFO] cascades loaded from: " << cascadeDir << "\n";
+        usesIris = ed->usesIris();
+        std::cout << "[INFO] eye tracking: " << (usesIris ? "eye landmarks + subpixel iris" : "Haar eye boxes") << '\n';
     }
 
     // ---- 2) 密码业务（只能走 setTargetPasswordDigits 这一个写入口）----
@@ -336,6 +343,7 @@ int App::run(int argc, char** argv)
     // 映射边界与待机区（灵敏度相关，真机上调出来的默认值）
     mapper_.setDeadZone(opt.dead);
     mapper_.setIdleZone(opt.idle);
+    mapper_.setIrisCoordinates(usesIris);
 
     // ---- 3b) E1 九点标定 ----
     mapper_.setSamplesPerAnchor(opt.calibSamples > 0 ? opt.calibSamples : 15);
@@ -347,7 +355,7 @@ int App::run(int argc, char** argv)
         std::cout << "[INFO] auto-range disabled (calibrated mapping in use)\n" << std::flush;
     }
     if (!opt.loadCalib.empty()) {
-        if (mapper_.loadCalibration(opt.loadCalib)) {
+        if (mapper_.loadCalibration(opt.loadCalib, usesIris)) {
             detector_->setLegacyCalibration(mapper_.usesLegacyCalibration());
             std::cout << "[INFO] calibration loaded: " << opt.loadCalib << "\n" << std::flush;
         } else {
@@ -409,6 +417,9 @@ int App::run(int argc, char** argv)
     int selectionCount = 0;
     constexpr std::uint64_t settleMs = 750;
     std::uint64_t targetSinceMs = 0;
+    std::uint64_t previousSampleMs = 0;
+    std::uint64_t lastAimedMs = 0;
+    bool sampling = false;
     bool running = true;
     while (running && (opt.maxFrames <= 0 || frameCount < opt.maxFrames)) {
         if (!opt.simulate) {
@@ -432,12 +443,21 @@ int App::run(int argc, char** argv)
         if (mapper_.isCalibrating()) {
             // 标定模式：只采集注视样本，不做分区映射与停留判定
             // 只采可信样本：丢检保持值（degraded）不参与标定
-            if ((opt.simulate || nowMs - targetSinceMs >= settleMs) &&
-                mapper_.feedCalibrationSample(gp)) {
+            const bool ready = opt.simulate || nowMs - targetSinceMs >= settleMs;
+            const bool usable = ready && eyeValid && !gp.degraded;
+            if (sampling && !opt.simulate && nowMs - previousSampleMs > 380) {
+                mapper_.retryCurrentTarget();
                 targetSinceMs = nowMs;
+                sampling = false;
+            } else if (usable && mapper_.feedCalibrationSample(gp)) {
+                targetSinceMs = nowMs;
+                sampling = false;
                 std::cout << "[CALIB] point " << mapper_.calibrationDone()
                           << "/" << mapper_.calibrationTotal() << " done\n" << std::flush;
                 tracker_.reset();
+            } else if (usable) {
+                sampling = true;
+                previousSampleMs = nowMs;
             }
             if (mapper_.calibrationDone() >= mapper_.calibrationTotal()) {
                 const bool ok = mapper_.applyCalibration();   // 内部会退出标定态
@@ -445,7 +465,7 @@ int App::run(int argc, char** argv)
                     std::cout << "[CALIB] applied OK -- gaze mapping updated\n"
                               << "        " << mapper_.calibrationSummary() << "\n" << std::flush;
                     if (!opt.saveCalib.empty()) {
-                        if (mapper_.saveCalibration(opt.saveCalib))
+                        if (mapper_.saveCalibration(opt.saveCalib, usesIris))
                             std::cout << "[CALIB] saved to " << opt.saveCalib << "\n" << std::flush;
                         else
                             std::cout << "[CALIB] save FAILED: " << opt.saveCalib << "\n" << std::flush;
@@ -462,9 +482,16 @@ int App::run(int argc, char** argv)
                 tracker_.reset();
             }
         } else {
-            zone = eyeValid ? mapper_.mapToZone(gp) : GazeZone::NONE;
-            // 第 4 个参数 = 这一帧的注视点是否可信（丢检保持值不可信）
-            st   = tracker_.update(zone, eyeValid, nowMs, !gp.degraded);
+            // 虹膜坐标只有完成个体标定后才可用于眼控录入。
+            const bool canSelect = eyeValid && (!usesIris || mapper_.isCalibrated());
+            zone = canSelect ? mapper_.mapToZone(gp) : GazeZone::NONE;
+            const bool aiming = canSelect && !gp.degraded && isZone(zone);
+            if (aiming) lastAimedMs = nowMs;
+            // 短暂落入两个锚点之间时暂停进度，稳定离开后再释放当前格。
+            const bool briefUncertain = usesIris && canSelect && !isZone(zone) &&
+                isZone(tracker_.getCurrentZone()) && nowMs - lastAimedMs <= 140;
+            st = tracker_.update(briefUncertain ? tracker_.getCurrentZone() : zone,
+                                 canSelect, nowMs, !gp.degraded && !briefUncertain);
 
             if (st == TrackStatus::SELECT_CONFIRMED) {
                 ++selectionCount;
@@ -519,6 +546,8 @@ int App::run(int argc, char** argv)
                          ? tracker_.getConfirmedZone() : GazeZone::NONE;
         us.pinMask       = password_.maskedInput();
         us.statusLine    = buildStatusLine();
+        if (usesIris && !mapper_.isCalibrated() && !mapper_.isCalibrating() && !password_.isFull())
+            us.statusLine = "Iris tracking ready. Press C to calibrate gaze selection.";
         if (mapper_.calibrationFailed())
             us.statusLine = "Calibration failed: keep still, follow dot, press C to retry";
         us.calibrating   = mapper_.isCalibrating();
@@ -573,6 +602,7 @@ int App::run(int argc, char** argv)
             if (opt.simulate) break;
             if (mapper_.isCalibrating()) {
                 mapper_.cancelCalibration();
+                sampling = false;
                 detector_->setLegacyCalibration(mapper_.usesLegacyCalibration());
                 detector_->setAutoRange(!mapper_.isCalibrated());
             } else {

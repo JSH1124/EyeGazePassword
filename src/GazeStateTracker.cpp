@@ -15,6 +15,10 @@ TrackStatus GazeStateTracker::update(GazeZone currentZone, bool eyeValid, std::u
     const std::uint64_t dt = (hasLastNow_ && nowMs > lastNowMs_) ? (nowMs - lastNowMs_) : 0;
     lastNowMs_  = nowMs;
     hasLastNow_ = true;
+    // 卡顿期间没有观测，不把空白间隔当成持续注视。
+    if (dt > 500 && reliable && eyeValid) {
+        gazeStartMs_ += dt;
+    }
 
     // ---- 1) 丢眼：没检测到眼睛/脸（超过保持窗口）----
     if (!eyeValid) {

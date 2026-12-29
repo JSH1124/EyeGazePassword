@@ -61,6 +61,7 @@ public:
 
     // 喂一个注视样本；返回 true 表示"当前这一点刚采完，可以换下一个"
     bool        feedCalibrationSample(const GazePoint& p);
+    void        retryCurrentTarget();
     // 用采到的 9 个锚点算分界线；成功返回 true
     // 无论成功失败，调用后都会退出标定状态（失败时 calibrating_=false），
     // 避免上层每帧反复重试（真机上刷了几百行 FAILED 的教训）。
@@ -72,8 +73,9 @@ public:
     std::string calibrationSummary() const;
 
     // 标定结果持久化（E1 里"可存文件复用"）
-    bool        saveCalibration(const std::string& path) const;
-    bool        loadCalibration(const std::string& path);
+    bool        saveCalibration(const std::string& path, bool iris = false) const;
+    bool        loadCalibration(const std::string& path, bool iris = false);
+    void        setIrisCoordinates(bool enabled) { irisCoordinates_ = enabled; }
 
 private:
     // ---- 以下全是内部数据，外部不可见 ----
@@ -109,6 +111,7 @@ private:
     bool   calibFailed_     = false;
     bool   legacyCalibration_ = false;
     bool   spatialCalibrated_  = false;
+    bool   irisCoordinates_    = false;
     std::array<GazePoint, 9> centers_{};
     double scaleX_ = 1.0;
     double scaleY_ = 1.0;

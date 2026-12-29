@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <fstream>
+#include <iostream>
 #include <opencv2/imgproc.hpp>
 
 // ---------------------------------------------------------------------------
@@ -26,6 +28,16 @@ bool EyeDetector::load(const std::string& cascadeDir)
     eyeFallbackCascade_.load(cascadeDir + "/haarcascade_eye.xml");
 
     loaded_ = okFace && !eyeCascade_.empty();
+    irisModel_ = {};
+    irisFace_ = {};
+    const std::string modelPath = cascadeDir + "/../models/face_landmarker.onnx";
+    if (useIris_ && std::ifstream(modelPath, std::ios::binary)) {
+        try {
+            irisModel_ = cv::dnn::readNetFromONNX(modelPath);
+        } catch (const cv::Exception& error) {
+            std::cerr << "[WARN] iris model unavailable: " << error.what() << '\n';
+        }
+    }
     return loaded_;
 }
 
@@ -155,6 +167,115 @@ bool EyeDetector::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi,
     return true;
 }
 
+cv::Point2f EyeDetector::refineIris(const cv::Mat& gray, cv::Point2f seed, float radius)
+{
+    if (radius < 2.f) return seed;
+    const int extent = static_cast<int>(std::ceil(radius * 2.5f));
+    const cv::Point center(cvRound(seed.x), cvRound(seed.y));
+    const cv::Rect roi(center.x - extent, center.y - extent, 2 * extent + 1, 2 * extent + 1);
+    if ((roi & cv::Rect(0, 0, gray.cols, gray.rows)) != roi) return seed;
+
+    cv::Mat eye, core, surround, response;
+    gray(roi).convertTo(eye, CV_32F);
+    cv::GaussianBlur(eye, core, {}, radius * 0.36f);
+    cv::GaussianBlur(eye, surround, {}, radius * 0.86f);
+    cv::subtract(surround, core, response);
+
+    // 在模型初值周围做连续加权。亚像素质心随灰度变化连续移动，避免局部峰切换。
+    const float spread = radius * 0.48f;
+    float support = 0.f;
+    cv::Point2f offset{};
+    for (int y = 0; y < response.rows; ++y) {
+        const auto* row = response.ptr<float>(y);
+        for (int x = 0; x < response.cols; ++x) {
+            const float dx = roi.x + x - seed.x, dy = roi.y + y - seed.y;
+            const float prior = std::exp(-(dx * dx + dy * dy) / (2.f * spread * spread));
+            const float weight = prior * std::max(0.f, row[x] - 3.f);
+            support += weight;
+            offset += cv::Point2f(dx * weight, dy * weight);
+        }
+    }
+    const float regularization = 4.f * static_cast<float>(2.0 * CV_PI) * spread * spread;
+    return seed + offset / (support + regularization);
+}
+
+bool EyeDetector::measureIris(const cv::Mat& frame, const cv::Mat& gray, const cv::Rect& face,
+                              cv::Point2f& gaze)
+{
+    const cv::Rect2f current(face);
+    if (irisFace_.empty() || (irisFace_ & current).area() < current.area() * 0.45f) {
+        irisFace_ = current;
+    } else {
+        constexpr float a = 0.24f;
+        irisFace_.x += a * (current.x - irisFace_.x);
+        irisFace_.y += a * (current.y - irisFace_.y);
+        irisFace_.width += a * (current.width - irisFace_.width);
+        irisFace_.height += a * (current.height - irisFace_.height);
+    }
+
+    constexpr int inputSize = 256;
+    const float side = std::max(irisFace_.width, irisFace_.height) * 1.24f;
+    const float x0 = irisFace_.x + irisFace_.width * 0.5f - side * 0.5f;
+    const float y0 = irisFace_.y + irisFace_.height * 0.48f - side * 0.5f;
+    const float scale = side / inputSize;
+    const cv::Matx23f transform(scale, 0.f, x0, 0.f, scale, y0);
+    cv::Mat crop;
+    cv::warpAffine(frame, crop, transform, {inputSize, inputSize},
+                   cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE);
+    irisModel_.setInput(cv::dnn::blobFromImage(crop, 1.0 / 255.0, {}, {}, true));
+    std::vector<cv::Mat> outputs;
+    irisModel_.forward(outputs, irisModel_.getUnconnectedOutLayersNames());
+    const float* landmarks = nullptr;
+    float presence = -100.f;
+    for (const auto& output : outputs) {
+        if (output.total() == 478 * 3) landmarks = output.ptr<float>();
+        if (output.total() == 1) presence = output.ptr<float>()[0];
+    }
+    if (!landmarks || !std::isfinite(presence) || presence < 1.39f) return false;
+    const auto point = [&](int index) {
+        return cv::Point2f(x0 + scale * landmarks[3 * index], y0 + scale * landmarks[3 * index + 1]);
+    };
+
+    // 各眼分别取左右眼角、上下眼睑和虹膜圆心。眼角向量作局部坐标轴。
+    constexpr std::array<std::array<int, 5>, 2> indices{{
+        {{33, 133, 159, 145, 468}}, {{362, 263, 386, 374, 473}}
+    }};
+    gaze = {};
+    int validEyes = 0;
+    for (const auto& index : indices) {
+        const auto left = point(index[0]), right = point(index[1]);
+        const auto upper = point(index[2]), lower = point(index[3]);
+        const cv::Point2f axis = right - left;
+        const float width = static_cast<float>(cv::norm(axis));
+        if (!std::isfinite(width) || width < 10.f || width > side * 0.25f) continue;
+        const cv::Point2f u = axis / width, v(-u.y, u.x);
+        const float opening = (lower - upper).dot(v);
+        const cv::Point2f middle = (left + right) * 0.5f;
+        const cv::Point2f iris = point(index[4]);
+        const float radius = static_cast<float>(cv::norm(point(index[4] + 1) - point(index[4] + 3))) * 0.5f;
+        if (!std::isfinite(upper.x) || !std::isfinite(upper.y) ||
+            !std::isfinite(lower.x) || !std::isfinite(lower.y)) continue;
+        const cv::Rect box = cv::boundingRect(std::vector<cv::Point2f>{left, right, upper, lower});
+        trace_.eyeBoxes.push_back(box);
+        ++trace_.eyeCount;
+        if (opening < width * 0.11f || opening > width * 0.65f || !std::isfinite(iris.x) ||
+            !std::isfinite(iris.y) || !std::isfinite(radius) ||
+            radius < 1.4f || radius > width * 0.37f) continue;
+
+        const cv::Point2f refined = refineIris(gray, iris, radius);
+        const cv::Point2f delta = refined - middle;
+        const float x = 2.f * delta.dot(u) / width;
+        const float y = 2.f * delta.dot(v) / width;
+        if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 0.99f || std::abs(y) > 0.55f) continue;
+        trace_.pupils.push_back(refined);
+        gaze += cv::Point2f(x, y);
+        ++validEyes;
+    }
+    if (validEyes != 2) return false;
+    gaze *= 0.5f;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 //  核心行为：一帧 -> 归一化注视点
 // ---------------------------------------------------------------------------
@@ -276,7 +397,17 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
     float gx = 0.f, gy = 0.f;
     int   n  = 0;
 
-    if (haveFace) {
+    if (!haveFace) irisFace_ = {};
+    if (haveFace && usesIris()) {
+        trace_.faceFound = true;
+        trace_.faceBox = faceFull;
+        cv::Point2f irisGaze;
+        if (measureIris(frame, gray, faceFull, irisGaze)) {
+            gx = irisGaze.x * 2.f;
+            gy = irisGaze.y * 2.f;
+            n = 2;
+        }
+    } else if (haveFace) {
         trace_.faceFound = true;
         trace_.faceBox   = faceFull;
 
@@ -403,7 +534,7 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
         status_ = trace_.faceFound
                 ? ("eyes=" + std::to_string(trace_.eyeCount) +
                    " pupil=" + std::to_string(trace_.pupils.size()) +
-                   (lastFacePath_ ? " fb" : ""))
+                   (usesIris() ? " iris" : (lastFacePath_ ? " fb" : "")))
                 : "eyes=0 pupil=0";
         return true;
     }
@@ -414,7 +545,8 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
     if (!withinHold) smoothGaze_ *= 0.85f;   // 慢慢回中
 
     status_ = trace_.faceFound
-            ? ("eyes=" + std::to_string(trace_.eyeCount) + " pupil=0")
+            ? ("eyes=" + std::to_string(trace_.eyeCount) + " pupil=" +
+               std::to_string(trace_.pupils.size()) + (usesIris() ? " iris" : ""))
             : "no face";
 
     if (withinHold) {

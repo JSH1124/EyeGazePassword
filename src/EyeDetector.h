@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include <opencv2/core.hpp>
+#include <opencv2/dnn.hpp>
 #include <opencv2/objdetect.hpp>
 #include "IGazeDetector.h"
 
@@ -88,6 +89,8 @@ public:
     // ---- 高层参数配置 ----
     void setCalibParam(const CalibParam& p) { param_ = p; }
     const CalibParam& calibParam() const { return param_; }
+    void setUseIris(bool enabled) { useIris_ = enabled; }
+    bool usesIris() const { return !irisModel_.empty(); }
 
     // IGazeDetector：开关自动量程（九点标定期间必须关掉）
     void setAutoRange(bool on) override;
@@ -105,16 +108,22 @@ private:
         int                      eyeCount = 0;
     };
 
-    // 在眼睛 ROI 内找瞳孔（OTSU 暗区质心），返回是否成功
+    // 无关键点模型时，以局部对比度定位瞳孔。
     bool findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut,
                    double& outThresh) const;
     void resetAutoRange();
+    bool measureIris(const cv::Mat& frame, const cv::Mat& gray, const cv::Rect& face,
+                     cv::Point2f& gaze);
+    static cv::Point2f refineIris(const cv::Mat& gray, cv::Point2f seed, float radius);
 
     // ---- 私有数据 ----
     cv::CascadeClassifier faceCascade_;          // 主路：frontalface_alt2
     cv::CascadeClassifier faceFallbackCascade_;  // 回退：frontalface_default
     cv::CascadeClassifier eyeCascade_;           // 戴眼镜专用眼睛分类器
     cv::CascadeClassifier eyeFallbackCascade_;   // 通用眼睛分类器（补漏用）
+    cv::dnn::Net irisModel_;
+    bool useIris_ = true;
+    cv::Rect2f irisFace_;
     CalibParam  param_;
     bool        hasFallback_ = false;            // 回退分类器是否加载成功
     bool        legacyCalibration_ = false;      // v1 文件沿用采样时的动态减偏基准
