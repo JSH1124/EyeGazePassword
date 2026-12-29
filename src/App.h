@@ -38,7 +38,7 @@ private:
         int         camera   = -1;          // -1 = 自动挑选
         std::string videoPath;              // 非空 = 用视频文件（测试/无摄像头）
         std::string password = "1234";      // 演示密码（指导书指定 1234）
-        int         holdMs   = 600;         // 停留多久算确认选中
+        int         holdMs   = 1000;        // 停留多久算确认选中
         // 视线灵敏度调参（真机上调出来的默认值）
         double      gain     = 1.6;         // 自动量程增益：太小够不到边缘，太大则抖
         double      smooth   = 0.30;        // EMA 新值权重：越小越平滑

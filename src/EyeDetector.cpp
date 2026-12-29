@@ -1,6 +1,7 @@
 #include "EyeDetector.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <opencv2/imgproc.hpp>
 
@@ -46,8 +47,7 @@ void EyeDetector::setAutoRange(bool on)
 }
 
 // ---------------------------------------------------------------------------
-//  瞳孔定位：眼 ROI 内 OTSU 阈值反转 -> 暗像素质心
-//  这是 demo 的算法，原样保留；改进方向写进报告（E2：Hough 圆拟合）
+//  瞳孔定位：局部对比度、圆整度和暗度联合评分，再求加权亚像素中心。
 // ---------------------------------------------------------------------------
 bool EyeDetector::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi,
                             cv::Point2f& pupilOut, double& outThresh) const
@@ -64,49 +64,94 @@ bool EyeDetector::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi,
     const int k = (param_.blurKernel % 2 == 0) ? param_.blurKernel + 1 : param_.blurKernel;
     if (k >= 3) cv::GaussianBlur(eye, eye, cv::Size(k, k), 0);
 
-    // 自适应阈值：瞳孔/虹膜比皮肤暗很多
-    cv::Mat bin;
-    outThresh = cv::threshold(eye, bin, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
+    // 闭运算估计局部背景，保留比周围暗的斑块，减弱阴影和光照梯度。
+    const int backgroundSize = std::max(7, (inner.width / 3) | 1);
+    const cv::Mat backgroundKernel = cv::getStructuringElement(
+        cv::MORPH_ELLIPSE, cv::Size(backgroundSize, backgroundSize));
+    cv::Mat response, bin;
+    cv::morphologyEx(eye, response, cv::MORPH_BLACKHAT, backgroundKernel);
+    outThresh = cv::threshold(response, bin, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+    outThresh = std::max(6.0, outThresh);
+    cv::threshold(response, bin, outThresh, 255, cv::THRESH_BINARY);
 
     // 开运算：去掉镜框、睫毛、反光边缘这类"细线/小点"结构，
     // 只留下瞳孔这种实心块（核比原 demo 的 3x3 大）
-    const int ok = (param_.openKernel % 2 == 0) ? param_.openKernel + 1 : param_.openKernel;
-    cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE,
-                                               cv::Size(std::max(3, ok), std::max(3, ok)));
+    const int size = std::clamp((inner.width / 24) | 1, 3, std::max(3, param_.openKernel | 1));
+    const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(size, size));
     cv::morphologyEx(bin, bin, cv::MORPH_OPEN, kernel);
 
     const double darkRatio = cv::countNonZero(bin) / static_cast<double>(bin.rows * bin.cols);
     // 暗像素太少没瞳孔；太多说明阈值把整只眼都判暗了（闭眼/全黑），不可信
-    if (darkRatio < param_.darkRatioMin || darkRatio > param_.darkRatioMax) return false;
+    const bool contourUsable = darkRatio >= param_.darkRatioMin && darkRatio <= param_.darkRatioMax;
 
-    // ---------- 连通域分析：挑"最可能是瞳孔"的那一块 ----------
-    // 判据 = 面积够大 且 离眼框中心够近（瞳孔不会跑到眼框角落去）
-    cv::Mat labels, stats, centroids;
-    const int nLabels = cv::connectedComponentsWithStats(bin, labels, stats, centroids, 8);
-    if (nLabels <= 1) return false;
-
-    const double cxEye = inner.width  * 0.5;
-    const double cyEye = inner.height * 0.5;
-    const double span  = std::max(inner.width, inner.height) * 0.5;
-
-    int    bestIdx   = -1;
+    // 用局部背景差值筛选瞳孔候选，减少边缘阴影和镜框干扰。
+    std::vector<std::vector<cv::Point>> contours;
+    if (contourUsable) cv::findContours(bin, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
     double bestScore = 0.0;
-    for (int i = 1; i < nLabels; ++i) {
-        const int area = stats.at<int>(i, cv::CC_STAT_AREA);
-        if (area < param_.minPupilArea) continue;
+    for (const auto& contour : contours) {
+        const double area = cv::contourArea(contour);
+        const cv::Rect bounds = cv::boundingRect(contour);
+        if (area < std::max(5.0, param_.minPupilArea * inner.area() / 1400.0) ||
+            area > inner.area() * 0.32 || bounds.width < 3 || bounds.height < 3 ||
+            bounds.x == 0 || bounds.y == 0 || bounds.br().x == inner.width ||
+            bounds.br().y == inner.height) continue;
+        const double aspect = static_cast<double>(std::min(bounds.width, bounds.height)) /
+                              std::max(bounds.width, bounds.height);
+        const double perimeter = cv::arcLength(contour, true);
+        const double circularity = 4.0 * CV_PI * area / (perimeter * perimeter);
+        if (aspect < 0.38 || circularity < 0.37) continue;
 
-        const double cx = centroids.at<double>(i, 0);
-        const double cy = centroids.at<double>(i, 1);
-        const double dist = std::sqrt((cx - cxEye) * (cx - cxEye) + (cy - cyEye) * (cy - cyEye));
+        cv::Mat mask = cv::Mat::zeros(bounds.size(), CV_8UC1);
+        cv::drawContours(mask, std::vector<std::vector<cv::Point>>{contour}, 0, 255,
+                         cv::FILLED, cv::LINE_8, cv::noArray(), 0, -bounds.tl());
+        const double contrast = cv::mean(response(bounds), mask)[0];
+        if (contrast < 8.0) continue;
 
-        // 越靠中心、面积越大，得分越高
-        const double score = area / (1.0 + 2.0 * (dist / std::max(1.0, span)) * 3.0);
-        if (score > bestScore) { bestScore = score; bestIdx = i; }
+        double wx = 0.0, wy = 0.0, total = 0.0;
+        for (int y = 0; y < bounds.height; ++y) {
+            const auto* selected = mask.ptr<unsigned char>(y);
+            const auto* pixel = response.ptr<unsigned char>(y + bounds.y) + bounds.x;
+            for (int x = 0; x < bounds.width; ++x) {
+                if (!selected[x]) continue;
+                const double w = std::max(1.0, pixel[x] - outThresh + 1.0);
+                wx += w * (bounds.x + x);
+                wy += w * (bounds.y + y);
+                total += w;
+            }
+        }
+        if (total <= 0.0) continue;
+        const double cx = wx / total, cy = wy / total;
+        const double dy = (cy / inner.height - 0.5) * 2.0;
+        const double score = contrast * circularity * aspect * std::sqrt(area) / (1.0 + dy * dy);
+        if (score > bestScore) {
+            bestScore = score;
+            pupilOut = cv::Point2f(static_cast<float>(inner.x + cx), static_cast<float>(inner.y + cy));
+        }
     }
-    if (bestIdx < 0) return false;
+    if (bestScore > 0.0) return true;
 
-    pupilOut.x = inner.x + static_cast<float>(centroids.at<double>(bestIdx, 0));
-    pupilOut.y = inner.y + static_cast<float>(centroids.at<double>(bestIdx, 1));
+    // 虹膜被眼睑截断时可能没有完整轮廓。以中心—周围亮度差作为补检。
+    const int coreSize = std::max(3, (inner.width / 12) | 1);
+    cv::Mat core, surround, dark;
+    cv::GaussianBlur(eye, core, cv::Size(coreSize, coreSize), 0);
+    cv::GaussianBlur(eye, surround, cv::Size(backgroundSize, backgroundSize), 0);
+    cv::subtract(surround, core, dark);
+    const int mx = std::max(2, dark.cols / 8), my = std::max(2, dark.rows / 7);
+    const cv::Rect search(mx, my, dark.cols - 2 * mx, dark.rows - 2 * my);
+    cv::Point position;
+    double peak = 0.0;
+    cv::minMaxLoc(dark(search), nullptr, &peak, nullptr, &position);
+    if (peak < 9.0) return false;
+    position += search.tl();
+    const int radius = coreSize / 2;
+    const cv::Rect local = cv::Rect(position.x - radius, position.y - radius,
+                                   coreSize, coreSize) & search;
+    cv::Mat weights;
+    cv::threshold(dark(local), weights, peak * 0.55, 0, cv::THRESH_TOZERO);
+    const cv::Moments moments = cv::moments(weights);
+    if (moments.m00 <= 0.0) return false;
+    pupilOut = cv::Point2f(static_cast<float>(inner.x + local.x + moments.m10 / moments.m00),
+                          static_cast<float>(inner.y + local.y + moments.m01 / moments.m00));
     return true;
 }
 
@@ -166,6 +211,7 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
 
     cv::Rect faceFull;
     bool     haveFace = false;
+    bool     freshFaceDetection = false;
     lastFacePath_ = 0;
     ++lastFaceAge_;
 
@@ -190,12 +236,13 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
                             static_cast<int>(fSmall.height * invScale));
         haveFace = true;
         lastFacePath_ = 0;
+        freshFaceDetection = true;
     } else if (!haveFace && hasLastFace_ && lastFaceAge_ <= param_.reuseFaceFrames) {
         // 复用上一帧的人脸框：跳过级联，省掉绝大部分计算
         faceFull = lastFaceBox_;
         haveFace = true;
         lastFacePath_ = 2;
-    } else if (hasFallback_ && param_.useFallbackCascade && (lastFaceAge_ % 3 == 0)) {
+    } else if (!haveFace && hasFallback_ && param_.useFallbackCascade && (lastFaceAge_ % 3 == 0)) {
         // 回退级联：实测对"低头看屏幕 / 逆光 / 下巴出画"这类困难帧有效
         // 每 3 帧才试一次，避免"完全没人"时每帧都白跑一遍
         cv::Mat detClahe;
@@ -216,10 +263,11 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
                                 static_cast<int>(fSmall.height * invScale));
             haveFace = true;
             lastFacePath_ = 1;
+            freshFaceDetection = true;
         }
     }
 
-    if (haveFace) {
+    if (haveFace && freshFaceDetection) {
         lastFaceBox_ = faceFull;
         lastFaceAge_ = 0;
         hasLastFace_ = true;
@@ -265,9 +313,26 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
             }
         }
 
-        trace_.eyeCount = static_cast<int>(eyesS.size());
-
+        // 按人脸左右半区各保留一只眼，排除重复框和眉毛误检。
+        std::array<cv::Rect, 2> bestEyes{};
+        std::array<double, 2> bestScores{};
         for (const auto& e : eyesS) {
+            const double x = (e.x + e.width * 0.5) / upperS.width;
+            const double y = (e.y + e.height * 0.5) / faceS.height;
+            if (x < 0.11 || x > 0.89 || y < 0.17 || y > 0.55 ||
+                e.width > faceS.width * 0.43) continue;
+            const int side = x < 0.5 ? 0 : 1;
+            const double dx = x - (side == 0 ? 0.29 : 0.71);
+            const double dy = y - 0.37;
+            const double score = e.area() / (1.0 + 22.0 * (dx * dx + dy * dy));
+            if (score > bestScores[side]) {
+                bestEyes[side] = e;
+                bestScores[side] = score;
+            }
+        }
+
+        for (const auto& e : bestEyes) {
+            if (e.empty()) continue;
             // 眼框映射回原图，瞳孔在原分辨率上算（精度不损失）
             const cv::Rect box(
                 static_cast<int>((upperS.x + e.x) * invScale),
@@ -275,6 +340,7 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
                 static_cast<int>(e.width  * invScale),
                 static_cast<int>(e.height * invScale));
             trace_.eyeBoxes.push_back(box);
+            ++trace_.eyeCount;
 
             cv::Point2f pupil;
             double thresh = 0.0;
@@ -292,7 +358,8 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
     }
 
     // ---------- 有瞳孔：平滑后输出 ----------
-    if (n > 0) {
+    // 标定与使用标定文件时，双眼平均必须采用一致的坐标基准。
+    if (n == 2 || (n == 1 && param_.autoRange)) {
         framesLostEyes_ = 0;
         cv::Point2f raw(gx / n, gy / n);
         raw.x = std::max(-1.f, std::min(1.f, raw.x));

@@ -57,6 +57,6 @@ private:
     bool        fileSource_ = false;
     bool        mirror_     = true;
     double      framesPerSecond_ = 30.0;
-    cv::Size    preferSize_{ 640, 480 };
+    cv::Size    preferSize_{ 1280, 720 };
     std::string sourceName_;
 };

@@ -14,15 +14,13 @@
 //    也不破坏老师 docx 定的 6 类结构。
 //
 //  标定原理（比原 demo 的"自动量程"可靠得多）：
-//    依次让用户注视 9 个格子的中心，记录每个格子上测得的平均注视点 (x,y)；
-//    再把相邻两列（两行）的平均值取中点，作为新的分界线：
-//        xSplit[0] = (col0.x + col1.x) / 2
-//        xSplit[1] = (col1.x + col2.x) / 2
-//    这样分界线就贴合"这个人的眼睛"的实际量程，边缘格子也够得着了。
+//    逐格采集有效注视点，以两轴中值代表各格。按实际量程缩放距离，
+//    选择最近的二维锚点，并拒绝边界附近与标定范围之外的观测。
 // ============================================================================
 #pragma once
 
 #include <string>
+#include <array>
 #include <vector>
 #include "GazeTypes.h"
 
@@ -54,6 +52,7 @@ public:
     bool        isCalibrating() const { return calibrating_; }
     bool        isCalibrated()  const { return calibrated_; }
     bool        usesLegacyCalibration() const { return legacyCalibration_; }
+    bool        hasSpatialCalibration() const { return spatialCalibrated_; }
     GazeZone    calibrationTarget() const;   // 当前该注视哪一格
     int         calibrationDone() const;     // 已采完几个点 (0..9)
     int         calibrationTotal() const { return 9; }
@@ -80,13 +79,11 @@ private:
     // ---- 以下全是内部数据，外部不可见 ----
     struct Anchor
     {
-        double sumX = 0.0;
-        double sumY = 0.0;
-        int    count = 0;
-        double meanX() const { return count > 0 ? sumX / count : 0.0; }
-        double meanY() const { return count > 0 ? sumY / count : 0.0; }
+        std::vector<double> x;
+        std::vector<double> y;
     };
 
+    bool configureSpatial(const std::array<GazePoint, 9>& centers);
     void rebuildSplits();
     void setCalibratedIdleZone(double x, double y);
 
@@ -111,6 +108,10 @@ private:
     bool   calibrated_      = false;
     bool   calibFailed_     = false;
     bool   legacyCalibration_ = false;
+    bool   spatialCalibrated_  = false;
+    std::array<GazePoint, 9> centers_{};
+    double scaleX_ = 1.0;
+    double scaleY_ = 1.0;
     int    calibTargetIdx_  = 0;    // 正在采第几个点（0..8）
     int    calibSamples_    = 0;    // 当前点已采样本数
     int    samplesPerAnchor_ = 15;

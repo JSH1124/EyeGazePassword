@@ -9,6 +9,16 @@
 #include <locale>
 #include <sstream>
 
+namespace {
+double median(std::vector<double> values)
+{
+    if (values.empty()) return 0.0;
+    std::sort(values.begin(), values.end());
+    const auto middle = values.size() / 2;
+    return (values[(values.size() - 1) / 2] + values[middle]) * 0.5;
+}
+}
+
 GazeMapper::GazeMapper(int rows, int cols)
 {
     setGrid(rows, cols);
@@ -55,6 +65,7 @@ void GazeMapper::rebuildSplits()
 
 void GazeMapper::setSplits(const std::vector<double>& xSplit, const std::vector<double>& ySplit)
 {
+    spatialCalibrated_ = false;
     if (!xSplit.empty()) {
         xSplit_ = xSplit;
         std::sort(xSplit_.begin(), xSplit_.end());
@@ -76,6 +87,7 @@ void GazeMapper::resetSplits()
     idleHalfY_   = idleZone_;
     calibrated_  = false;
     legacyCalibration_ = false;
+    spatialCalibrated_ = false;
 }
 
 GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
@@ -91,6 +103,27 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
     if (std::fabs(x - idleCenterX_) < idleHalfX_ &&
         std::fabs(y - idleCenterY_) < idleHalfY_)
         return GazeZone::NONE;
+
+    if (spatialCalibrated_) {
+        double nearest = std::numeric_limits<double>::infinity();
+        double second = nearest;
+        int winner = 0;
+        for (int i = 0; i < 9; ++i) {
+            const double dx = (x - centers_[i].x) / scaleX_;
+            const double dy = (y - centers_[i].y) / scaleY_;
+            const double d = dx * dx + dy * dy;
+            if (d < nearest) {
+                second = nearest;
+                nearest = d;
+                winner = i;
+            } else {
+                second = std::min(second, d);
+            }
+        }
+        // 丢弃两个目标之间难区分的样本，以及远离全部标定点的样本。
+        return nearest <= 0.81 && second - nearest >= 0.12
+             ? static_cast<GazeZone>(winner) : GazeZone::NONE;
+    }
 
     int c = 0;
     for (double s : xSplit_) if (x > s) ++c;
@@ -151,9 +184,8 @@ bool GazeMapper::feedCalibrationSample(const GazePoint& p)
         std::fabs(p.x) > 1.0 || std::fabs(p.y) > 1.0) return false;
 
     Anchor& a = anchors_[static_cast<std::size_t>(calibTargetIdx_)];
-    a.sumX += p.x;
-    a.sumY += p.y;
-    ++a.count;
+    a.x.push_back(p.x);
+    a.y.push_back(p.y);
     ++calibSamples_;
 
     if (calibSamples_ >= samplesPerAnchor_) {
@@ -171,18 +203,43 @@ bool GazeMapper::applyCalibration()
     calibrating_ = false;
     calibFailed_ = true;
 
-    if (anchors_.size() != 9) return false;
-    for (const auto& a : anchors_)
-        if (a.count <= 0) return false;          // 有点没采到，拒绝应用
+    if (anchors_.size() != 9 || calibTargetIdx_ != 9) return false;
+    std::array<GazePoint, 9> centers{};
+    std::vector<double> noiseX, noiseY;
+    for (std::size_t i = 0; i < centers.size(); ++i) {
+        const auto& a = anchors_[i];
+        centers[i].x = median(a.x);
+        centers[i].y = median(a.y);
+        std::vector<double> dx, dy;
+        for (std::size_t k = 0; k < a.x.size(); ++k) {
+            dx.push_back(std::abs(a.x[k] - centers[i].x));
+            dy.push_back(std::abs(a.y[k] - centers[i].y));
+        }
+        noiseX.push_back(median(dx));
+        noiseY.push_back(median(dy));
+    }
+    std::vector<double> stepsX, stepsY;
+    for (int i = 0; i < 9; ++i) {
+        if (i % 3 != 2) stepsX.push_back(centers[i + 1].x - centers[i].x);
+        if (i < 6) stepsY.push_back(centers[i + 3].y - centers[i].y);
+    }
+    if (median(stepsX) < 3.5 * median(noiseX) ||
+        median(stepsY) < 3.5 * median(noiseY)) return false;
+    if (!configureSpatial(centers)) return false;
+    calibFailed_ = false;
+    return true;
+}
 
+bool GazeMapper::configureSpatial(const std::array<GazePoint, 9>& centers)
+{
     // 各列的平均 x、各行的平均 y
     double colX[3] = { 0, 0, 0 };
     double rowY[3] = { 0, 0, 0 };
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
-            const Anchor& a = anchors_[static_cast<std::size_t>(r * 3 + c)];
-            colX[c] += a.meanX();
-            rowY[r] += a.meanY();
+            const auto& a = centers[static_cast<std::size_t>(r * 3 + c)];
+            colX[c] += a.x;
+            rowY[r] += a.y;
         }
     }
     for (int i = 0; i < 3; ++i) { colX[i] /= 3.0; rowY[i] /= 3.0; }
@@ -191,13 +248,32 @@ bool GazeMapper::applyCalibration()
     // 否则说明标定过程中用户没看对/头动了，结果不可信，拒绝应用
     if (!(colX[0] < colX[1] && colX[1] < colX[2])) return false;
     if (!(rowY[0] < rowY[1] && rowY[1] < rowY[2])) return false;
+    const double scaleX = (colX[2] - colX[0]) * 0.5;
+    const double scaleY = (rowY[2] - rowY[0]) * 0.5;
+    if (scaleX < 0.006 || scaleY < 0.004) return false;
+    for (std::size_t i = 0; i < centers.size(); ++i) {
+        for (std::size_t j = i + 1; j < centers.size(); ++j) {
+            const double dx = (centers[i].x - centers[j].x) / scaleX;
+            const double dy = (centers[i].y - centers[j].y) / scaleY;
+            if (dx * dx + dy * dy < 0.30) return false;
+        }
+    }
 
     std::vector<double> xs = { (colX[0] + colX[1]) * 0.5, (colX[1] + colX[2]) * 0.5 };
     std::vector<double> ys = { (rowY[0] + rowY[1]) * 0.5, (rowY[1] + rowY[2]) * 0.5 };
     setSplits(xs, ys);
 
     setCalibratedIdleZone(colX[1], rowY[1]);
-    calibFailed_ = false;
+    if (idleZone_ > 0.0) {
+        idleCenterX_ = centers[4].x;
+        idleCenterY_ = centers[4].y;
+        idleHalfX_ = scaleX * 0.17;
+        idleHalfY_ = scaleY * 0.17;
+    }
+    centers_ = centers;
+    scaleX_ = scaleX;
+    scaleY_ = scaleY;
+    spatialCalibrated_ = true;
     calibrated_  = true;
     legacyCalibration_ = false;
     return true;
@@ -232,7 +308,7 @@ std::string GazeMapper::calibrationReport() const
         for (int c = 0; c < 3; ++c) {
             const Anchor& a = anchors_[static_cast<std::size_t>(r * 3 + c)];
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "(%+.3f,%+.3f)n=%d  ", a.meanX(), a.meanY(), a.count);
+            std::snprintf(buf, sizeof(buf), "(%+.3f,%+.3f)n=%zu  ", median(a.x), median(a.y), a.x.size());
             ss << buf;
         }
         ss << "\n               ";
@@ -247,6 +323,12 @@ bool GazeMapper::saveCalibration(const std::string& path) const
     if (!out.is_open()) return false;
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    if (spatialCalibrated_) {
+        out << "# EyeGazePassword calibration v3\n";
+        for (const auto& center : centers_) out << center.x << ' ' << center.y << '\n';
+        out.close();
+        return !out.fail();
+    }
     out << "# EyeGazePassword calibration " << (legacyCalibration_ ? "v1" : "v2") << '\n';
     out << "splits " << xSplit_[0] << ' ' << xSplit_[1] << ' '
                       << ySplit_[0] << ' ' << ySplit_[1] << '\n';
@@ -259,6 +341,24 @@ bool GazeMapper::loadCalibration(const std::string& path)
 {
     std::ifstream in(path.c_str());
     if (!in.is_open()) return false;
+    in.imbue(std::locale::classic());
+
+    std::string header;
+    std::getline(in, header);
+    if (header == "# EyeGazePassword calibration v3" || header == "# EyeGazePassword calibration v3\r") {
+        std::array<GazePoint, 9> centers{};
+        for (auto& center : centers) {
+            if (!(in >> center.x >> center.y) || !std::isfinite(center.x) || !std::isfinite(center.y) ||
+                std::abs(center.x) > 1.0 || std::abs(center.y) > 1.0) return false;
+        }
+        std::string extra;
+        if ((in >> extra) || in.bad() || !configureSpatial(centers)) return false;
+        calibrating_ = false;
+        calibFailed_ = false;
+        return true;
+    }
+    in.clear();
+    in.seekg(0);
 
     std::string line;
     bool gotSplits = false;

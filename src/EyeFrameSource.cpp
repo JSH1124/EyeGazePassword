@@ -16,6 +16,9 @@ bool EyeFrameSource::openCamera(int camId)
     fileSource_ = false;
     cap_.open(camId);
     if (cap_.isOpened()) {
+        // 请求更高采集分辨率，增加瞳孔在原始图像中的有效像素位移。
+        // 摄像头或驱动不支持时，VideoCapture 会回退到它能提供的尺寸。
+        cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
         cap_.set(cv::CAP_PROP_FRAME_WIDTH,  preferSize_.width);
         cap_.set(cv::CAP_PROP_FRAME_HEIGHT, preferSize_.height);
         sourceName_ = "camera " + std::to_string(camId);

@@ -260,7 +260,7 @@ int App::run(int argc, char** argv)
             << "  --camera N       使用指定摄像头（默认自动挑选不黑的）\n"
             << "  --video path     改用视频文件（无摄像头时测试流程）\n"
             << "  --password 1234  演示密码（只支持 1~9）\n"
-            << "  --hold MS        停留毫秒数算确认（默认 600）\n"
+            << "  --hold MS        停留毫秒数算确认（默认 1000）\n"
             << "  --no-mirror      不镜像画面\n"
             << "  --simulate       用假检测器跑一遍（不需要摄像头，演示/回归用）\n"
             << "  --headless       视频或模拟模式不打开窗口，输出帧统计\n"
@@ -330,7 +330,7 @@ int App::run(int argc, char** argv)
     passwordMode_ = opt.startPasswordMode;   // --password-mode 时启动即进入密码模式
 
     // ---- 3) 时序跟踪参数 ----
-    tracker_.setRequiredHoldMs(static_cast<std::uint64_t>(opt.holdMs > 0 ? opt.holdMs : 600));
+    tracker_.setRequiredHoldMs(static_cast<std::uint64_t>(opt.holdMs > 0 ? opt.holdMs : 1000));
     tracker_.setConfirmFrames(3);
 
     // 映射边界与待机区（灵敏度相关，真机上调出来的默认值）
@@ -454,7 +454,7 @@ int App::run(int argc, char** argv)
                     // 标定失败：恢复自动量程，保证程序仍然可用（不会变成不可用状态）
                     detector_->setLegacyCalibration(mapper_.usesLegacyCalibration());
                     detector_->setAutoRange(!mapper_.isCalibrated());
-                    std::cout << "[CALIB] FAILED: samples not monotonic.\n"
+                    std::cout << "[CALIB] FAILED: targets too close, noisy, or in the wrong order.\n"
                               << "        anchors: " << mapper_.calibrationReport() << "\n"
                               << "        -> previous mapping restored; press C to retry\n"
                               << std::flush;
@@ -519,6 +519,8 @@ int App::run(int argc, char** argv)
                          ? tracker_.getConfirmedZone() : GazeZone::NONE;
         us.pinMask       = password_.maskedInput();
         us.statusLine    = buildStatusLine();
+        if (mapper_.calibrationFailed())
+            us.statusLine = "Calibration failed: keep still, follow dot, press C to retry";
         us.calibrating   = mapper_.isCalibrating();
         us.calibTarget   = mapper_.calibrationTarget();
         us.calibDone     = mapper_.calibrationDone();
