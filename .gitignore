@@ -1,0 +1,49 @@
+# Visual Studio
+.vs/
+x64/
+Win32/
+Debug/
+Release/
+*.user
+*.suo
+*.aps
+*.opendb
+*.VC.db
+
+# 编译产物
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.log
+
+# 测试数据
+data/*.avi
+!data/test.avi
+
+# 本地开发产物
+_envcheck/
+_run.log
+*.png
+!screenshots/*.png
+!report_assets/*.png
+
+# 测试中间产物
+tests/obj_/
+tests/*.exe
+tests/*.txt
+
+# 个人操作提示（不属于仓库内容）
+明天复现操作卡.txt
+
+# 不提交 OpenCV 运行库（64MB，由编译后事件自动拷贝）
+*.dll
+
+# 免编译运行包（体积大，单独交付）
+dist/
+*.zip
+
+# Python 缓存
+__pycache__/
+*.pyc
+

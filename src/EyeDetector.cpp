@@ -1,0 +1,401 @@
+#include "EyeDetector.h"
+
+#include <algorithm>
+#include <cmath>
+#include <opencv2/imgproc.hpp>
+
+// ---------------------------------------------------------------------------
+//  加载级联分类器
+//    主路：frontalface_alt2（正常取景最准，误检最低）
+//    回退：frontalface_default（对低头/逆光/下巴出画等困难帧更宽容）
+// ---------------------------------------------------------------------------
+bool EyeDetector::load(const std::string& cascadeDir)
+{
+    const bool okFace = faceCascade_.load(cascadeDir + "/haarcascade_frontalface_alt2.xml");
+
+    // 回退分类器加载失败不算致命：只是少了鲁棒性，主路仍然可用
+    hasFallback_ = faceFallbackCascade_.load(cascadeDir + "/haarcascade_frontalface_default.xml");
+
+    bool okEye = eyeCascade_.load(cascadeDir + "/haarcascade_eye_tree_eyeglasses.xml");
+    if (!okEye)   // 退而求其次：通用眼睛分类器
+        okEye = eyeCascade_.load(cascadeDir + "/haarcascade_eye.xml");
+
+    // 补漏用的第二路眼睛分类器：戴眼镜那个常在侧脸/反光时只检出一只眼，
+    // 只用一只眼估计视线会明显更抖，所以再用通用分类器补一次
+    eyeFallbackCascade_.load(cascadeDir + "/haarcascade_eye.xml");
+
+    loaded_ = okFace && !eyeCascade_.empty();
+    return loaded_;
+}
+
+void EyeDetector::resetAutoRange()
+{
+    extX_ = 0.30f;
+    extY_ = 0.30f;
+    smoothGaze_ = cv::Point2f(0.f, 0.f);
+    framesLostEyes_ = 0;
+    biasX_ = 0.f;
+    biasY_ = 0.f;
+    validFrameIdx_ = 0;
+}
+
+void EyeDetector::setAutoRange(bool on)
+{
+    param_.autoRange = on;
+    resetAutoRange();
+}
+
+// ---------------------------------------------------------------------------
+//  瞳孔定位：眼 ROI 内 OTSU 阈值反转 -> 暗像素质心
+//  这是 demo 的算法，原样保留；改进方向写进报告（E2：Hough 圆拟合）
+// ---------------------------------------------------------------------------
+bool EyeDetector::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi,
+                            cv::Point2f& pupilOut, double& outThresh) const
+{
+    const cv::Rect roi = eyeRoi & cv::Rect(0, 0, gray.cols, gray.rows);
+    if (roi.width < 8 || roi.height < 8) return false;
+
+    // 排除眼框上方 20%（多为眉毛，比瞳孔还暗，会把质心带跑）
+    cv::Rect inner(roi.x, roi.y + roi.height * 2 / 10, roi.width, roi.height * 8 / 10);
+    inner &= cv::Rect(0, 0, gray.cols, gray.rows);
+    if (inner.width < 8 || inner.height < 8) return false;
+
+    cv::Mat eye = gray(inner).clone();
+    const int k = (param_.blurKernel % 2 == 0) ? param_.blurKernel + 1 : param_.blurKernel;
+    if (k >= 3) cv::GaussianBlur(eye, eye, cv::Size(k, k), 0);
+
+    // 自适应阈值：瞳孔/虹膜比皮肤暗很多
+    cv::Mat bin;
+    outThresh = cv::threshold(eye, bin, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
+
+    // 开运算：去掉镜框、睫毛、反光边缘这类"细线/小点"结构，
+    // 只留下瞳孔这种实心块（核比原 demo 的 3x3 大）
+    const int ok = (param_.openKernel % 2 == 0) ? param_.openKernel + 1 : param_.openKernel;
+    cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE,
+                                               cv::Size(std::max(3, ok), std::max(3, ok)));
+    cv::morphologyEx(bin, bin, cv::MORPH_OPEN, kernel);
+
+    const double darkRatio = cv::countNonZero(bin) / static_cast<double>(bin.rows * bin.cols);
+    // 暗像素太少没瞳孔；太多说明阈值把整只眼都判暗了（闭眼/全黑），不可信
+    if (darkRatio < param_.darkRatioMin || darkRatio > param_.darkRatioMax) return false;
+
+    // ---------- 连通域分析：挑"最可能是瞳孔"的那一块 ----------
+    // 判据 = 面积够大 且 离眼框中心够近（瞳孔不会跑到眼框角落去）
+    cv::Mat labels, stats, centroids;
+    const int nLabels = cv::connectedComponentsWithStats(bin, labels, stats, centroids, 8);
+    if (nLabels <= 1) return false;
+
+    const double cxEye = inner.width  * 0.5;
+    const double cyEye = inner.height * 0.5;
+    const double span  = std::max(inner.width, inner.height) * 0.5;
+
+    int    bestIdx   = -1;
+    double bestScore = 0.0;
+    for (int i = 1; i < nLabels; ++i) {
+        const int area = stats.at<int>(i, cv::CC_STAT_AREA);
+        if (area < param_.minPupilArea) continue;
+
+        const double cx = centroids.at<double>(i, 0);
+        const double cy = centroids.at<double>(i, 1);
+        const double dist = std::sqrt((cx - cxEye) * (cx - cxEye) + (cy - cyEye) * (cy - cyEye));
+
+        // 越靠中心、面积越大，得分越高
+        const double score = area / (1.0 + 2.0 * (dist / std::max(1.0, span)) * 3.0);
+        if (score > bestScore) { bestScore = score; bestIdx = i; }
+    }
+    if (bestIdx < 0) return false;
+
+    pupilOut.x = inner.x + static_cast<float>(centroids.at<double>(bestIdx, 0));
+    pupilOut.y = inner.y + static_cast<float>(centroids.at<double>(bestIdx, 1));
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+//  核心行为：一帧 -> 归一化注视点
+// ---------------------------------------------------------------------------
+bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
+{
+    outPoint = GazePoint{};
+    if (!loaded_ || frame.empty()) {
+        status_ = "no model";
+        return false;
+    }
+
+    cv::Mat gray;
+    cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+
+    // 主路预处理（参数 preprocess）：实测逆光场景下不做全局均衡反而更稳
+    switch (param_.preprocess) {
+    case 1: {
+        cv::Mat eq;
+        cv::equalizeHist(gray, eq);
+        gray = eq;
+        break;
+    }
+    case 2: {
+        cv::Mat cl;
+        cv::Ptr<cv::CLAHE> clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
+        clahe->apply(gray, cl);
+        gray = cl;
+        break;
+    }
+    default:
+        break;   // 0 = 原始灰度
+    }
+
+    // 每帧重置内部调试数据
+    trace_ = EyeTrace{};
+
+    // ---------- 性能：级联只在缩小图上跑（粗定位）----------
+    // 瞳孔仍在原分辨率 gray 上精定位，所以精度不损失
+    double scale = 1.0;
+    if (param_.detectWidth > 0 && gray.cols > param_.detectWidth)
+        scale = static_cast<double>(param_.detectWidth) / gray.cols;
+
+    cv::Mat det;                                   // 检测用小图
+    if (scale < 0.999) cv::resize(gray, det, cv::Size(), scale, scale, cv::INTER_AREA);
+    else               det = gray;
+
+    const int minPx = std::max(20, static_cast<int>(param_.minFaceSize * scale));
+    const cv::Size minFace(minPx, minPx);
+
+    // ---------- 任务2：人脸检测（主路 -> 缓存复用 -> 回退级联）----------
+    // 顺序很关键：缓存复用排在回退之前。稳定跟踪时"上一帧的框"通常仍然有效，
+    // 复用它就能跳过全部级联计算，这是帧率提升最明显的一处。
+    const double invScale = (scale > 0.0) ? (1.0 / scale) : 1.0;
+
+    cv::Rect faceFull;
+    bool     haveFace = false;
+    lastFacePath_ = 0;
+    ++lastFaceAge_;
+
+    std::vector<cv::Rect> faces;
+    const bool canReuseBox = hasLastFace_ && (lastFaceAge_ < param_.detectInterval);
+
+    if (canReuseBox) {
+        // 隔帧跳检：这一帧连级联都不跑，直接用上次的框
+        faceFull = lastFaceBox_;
+        haveFace = true;
+        lastFacePath_ = 2;
+    } else {
+        faceCascade_.detectMultiScale(det, faces, 1.1, param_.faceMinNeighbors, 0, minFace);
+    }
+
+    if (!haveFace && !faces.empty()) {
+        const cv::Rect fSmall = *std::max_element(faces.begin(), faces.end(),
+            [](const cv::Rect& a, const cv::Rect& b) { return a.area() < b.area(); });
+        faceFull = cv::Rect(static_cast<int>(fSmall.x * invScale),
+                            static_cast<int>(fSmall.y * invScale),
+                            static_cast<int>(fSmall.width  * invScale),
+                            static_cast<int>(fSmall.height * invScale));
+        haveFace = true;
+        lastFacePath_ = 0;
+    } else if (!haveFace && hasLastFace_ && lastFaceAge_ <= param_.reuseFaceFrames) {
+        // 复用上一帧的人脸框：跳过级联，省掉绝大部分计算
+        faceFull = lastFaceBox_;
+        haveFace = true;
+        lastFacePath_ = 2;
+    } else if (hasFallback_ && param_.useFallbackCascade && (lastFaceAge_ % 3 == 0)) {
+        // 回退级联：实测对"低头看屏幕 / 逆光 / 下巴出画"这类困难帧有效
+        // 每 3 帧才试一次，避免"完全没人"时每帧都白跑一遍
+        cv::Mat detClahe;
+        const cv::Mat* fb = &det;
+        if (param_.useFallbackClahe) {
+            cv::Ptr<cv::CLAHE> clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
+            clahe->apply(det, detClahe);
+            fb = &detClahe;
+        }
+        std::vector<cv::Rect> f2;
+        faceFallbackCascade_.detectMultiScale(*fb, f2, 1.1, param_.faceMinNeighbors, 0, minFace);
+        if (!f2.empty()) {
+            const cv::Rect fSmall = *std::max_element(f2.begin(), f2.end(),
+                [](const cv::Rect& a, const cv::Rect& b) { return a.area() < b.area(); });
+            faceFull = cv::Rect(static_cast<int>(fSmall.x * invScale),
+                                static_cast<int>(fSmall.y * invScale),
+                                static_cast<int>(fSmall.width  * invScale),
+                                static_cast<int>(fSmall.height * invScale));
+            haveFace = true;
+            lastFacePath_ = 1;
+        }
+    }
+
+    if (haveFace) {
+        lastFaceBox_ = faceFull;
+        lastFaceAge_ = 0;
+        hasLastFace_ = true;
+    }
+
+    float gx = 0.f, gy = 0.f;
+    int   n  = 0;
+
+    if (haveFace) {
+        trace_.faceFound = true;
+        trace_.faceBox   = faceFull;
+
+        // ---------- 任务3：人眼检测（只在上半脸找，提速 + 降误检）----------
+        // 眼睛在检测小图上找，瞳孔再回到原分辨率算 -> 速度与精度兼顾
+        cv::Rect faceS(static_cast<int>(faceFull.x * scale), static_cast<int>(faceFull.y * scale),
+                       static_cast<int>(faceFull.width * scale), static_cast<int>(faceFull.height * scale));
+        faceS &= cv::Rect(0, 0, det.cols, det.rows);
+
+        cv::Rect upperS(faceS.x, faceS.y, faceS.width, faceS.height * 55 / 100);
+        upperS &= cv::Rect(0, 0, det.cols, det.rows);
+
+        std::vector<cv::Rect> eyesS;
+        if (upperS.width > 8 && upperS.height > 8) {
+            eyeCascade_.detectMultiScale(det(upperS), eyesS, 1.1, param_.eyeMinNeighbors, 0,
+                cv::Size(std::max(6, faceS.width / 12), std::max(6, faceS.height / 14)));
+
+            // 只检出一只眼时，用通用分类器再补一次（双眼平均比单眼稳得多）
+            if (eyesS.size() < 2 && !eyeFallbackCascade_.empty()) {
+                std::vector<cv::Rect> extra;
+                eyeFallbackCascade_.detectMultiScale(det(upperS), extra, 1.1,
+                    param_.eyeMinNeighbors, 0,
+                    cv::Size(std::max(6, faceS.width / 12), std::max(6, faceS.height / 14)));
+                for (const auto& e : extra) {
+                    const cv::Point c(e.x + e.width / 2, e.y + e.height / 2);
+                    bool dup = false;
+                    for (const auto& o : eyesS) {
+                        const cv::Point oc(o.x + o.width / 2, o.y + o.height / 2);
+                        if (std::abs(c.x - oc.x) < e.width / 2 &&
+                            std::abs(c.y - oc.y) < e.height / 2) { dup = true; break; }
+                    }
+                    if (!dup) eyesS.push_back(e);
+                }
+            }
+        }
+
+        trace_.eyeCount = static_cast<int>(eyesS.size());
+
+        for (const auto& e : eyesS) {
+            // 眼框映射回原图，瞳孔在原分辨率上算（精度不损失）
+            const cv::Rect box(
+                static_cast<int>((upperS.x + e.x) * invScale),
+                static_cast<int>((upperS.y + e.y) * invScale),
+                static_cast<int>(e.width  * invScale),
+                static_cast<int>(e.height * invScale));
+            trace_.eyeBoxes.push_back(box);
+
+            cv::Point2f pupil;
+            double thresh = 0.0;
+            if (findPupil(gray, box, pupil, thresh)) {
+                trace_.pupils.push_back(pupil);
+
+                // ---------- 任务4：眼球相对眼框的偏移 ~ 视线方向 ----------
+                if (box.width >= 8) {
+                    const float nx = (pupil.x - (box.x + box.width  * 0.5f)) / (box.width  * 0.5f);
+                    const float ny = (pupil.y - (box.y + box.height * 0.5f)) / (box.height * 0.5f);
+                    gx += nx; gy += ny; ++n;
+                }
+            }
+        }
+    }
+
+    // ---------- 有瞳孔：平滑后输出 ----------
+    if (n > 0) {
+        framesLostEyes_ = 0;
+        cv::Point2f raw(gx / n, gy / n);
+        raw.x = std::max(-1.f, std::min(1.f, raw.x));
+        raw.y = std::max(-1.f, std::min(1.f, raw.y));
+
+        // 自动量程（简化版标定）：跟踪各轴历史极值，把实际范围拉伸到接近 [-1,1]
+        // 增益 param_.gain 决定"敢放大多少"：太小则边缘格子够不到，太大则抖
+        if (param_.autoRange) {
+            extX_ = std::max(std::fabs(raw.x), extX_ * 0.9995f);
+            extY_ = std::max(std::fabs(raw.y), extY_ * 0.9995f);
+            const float ax = std::max(extX_, 0.10f);
+            const float ay = std::max(extY_, 0.10f);
+            const float g  = static_cast<float>(std::max(0.2, std::min(5.0, param_.gain)));
+            raw.x = std::max(-1.f, std::min(1.f, raw.x / ax * g));
+            raw.y = std::max(-1.f, std::min(1.f, raw.y / ay * g));
+        }
+
+        // 指数滑动平均：压掉单帧瞳孔抖动
+        const float a = static_cast<float>(std::max(0.05, std::min(0.95, param_.smoothAlpha)));
+        smoothGaze_ = validFrameIdx_ == 0 && !legacyCalibration_ ? raw
+                    : smoothGaze_ * (1.f - a) + raw * a;
+
+        // ---------- 直流分量去除 ----------
+        // 实测问题：用户坐在笔记本前时眼睛自然向下看，y 长期是 +0.02~+0.33，
+        // 从来不为负 —— 于是"顶行"三个格子在物理上永远够不到。
+        // 做法：用一个很慢的 EMA 估计"中性位置"并减掉它。
+        //   预热期（前 90 个有效帧）用较快系数，快速找到中性点；
+        //   之后切到极慢系数，保证停留 1 秒的注视不会被当成偏置吸收掉。
+        // 标定与读回共用原始坐标基准，因此关掉自动量程时也停止动态减偏。
+        if (param_.autoRange || legacyCalibration_) {
+            const float bAlpha = (validFrameIdx_ < 90) ? 0.05f : 0.002f;
+            biasX_ = biasX_ * (1.f - bAlpha) + smoothGaze_.x * bAlpha;
+            biasY_ = biasY_ * (1.f - bAlpha) + smoothGaze_.y * bAlpha;
+        }
+        ++validFrameIdx_;
+
+        outPoint.x     = std::max(-1.f, std::min(1.f, smoothGaze_.x - biasX_));
+        outPoint.y     = std::max(-1.f, std::min(1.f, smoothGaze_.y - biasY_));
+        outPoint.valid = true;
+
+        status_ = trace_.faceFound
+                ? ("eyes=" + std::to_string(trace_.eyeCount) +
+                   " pupil=" + std::to_string(trace_.pupils.size()) +
+                   (lastFacePath_ ? " fb" : ""))
+                : "eyes=0 pupil=0";
+        return true;
+    }
+
+    // ---------- 没瞳孔：短时保持上次视线，超时才判丢眼 ----------
+    ++framesLostEyes_;
+    const bool withinHold = validFrameIdx_ > 0 && framesLostEyes_ <= param_.holdFrames;
+    if (!withinHold) smoothGaze_ *= 0.85f;   // 慢慢回中
+
+    status_ = trace_.faceFound
+            ? ("eyes=" + std::to_string(trace_.eyeCount) + " pupil=0")
+            : "no face";
+
+    if (withinHold) {
+        // 保持期内仍给出上次视线（避免准星乱跳），但标记 degraded：
+        // 追踪器看到它就会冻结停留计时，不允许凭这个值完成选中
+        outPoint.x        = std::max(-1.f, std::min(1.f, smoothGaze_.x - biasX_));
+        outPoint.y        = std::max(-1.f, std::min(1.f, smoothGaze_.y - biasY_));
+        outPoint.valid    = true;
+        outPoint.degraded = true;
+        status_ += "  (hold)";
+        return true;
+    }
+
+    outPoint.valid = false;
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+//  自绘：把人脸框、眼框、瞳孔、视线十字画到画布上
+//  外部拿不到这些坐标 —— 只有检测器自己知道
+// ---------------------------------------------------------------------------
+void EyeDetector::paintTrace(cv::Mat& canvas) const
+{
+    if (canvas.empty() || !trace_.faceFound) return;
+
+    // 黄框 = 人脸
+    cv::rectangle(canvas, trace_.faceBox, cv::Scalar(0, 255, 255), 2);
+    // 蓝框 = 眼睛
+    for (const auto& b : trace_.eyeBoxes)
+        cv::rectangle(canvas, b, cv::Scalar(255, 0, 0), 1);
+    // 红点 = 瞳孔
+    for (const auto& p : trace_.pupils)
+        cv::circle(canvas, p, 3, cv::Scalar(0, 0, 255), cv::FILLED);
+
+    // 绿色十字 = 估计的视线方向
+    const cv::Point center(canvas.cols / 2, canvas.rows / 2);
+    const cv::Point tip = center + cv::Point(static_cast<int>(smoothGaze_.x * 80),
+                                             static_cast<int>(smoothGaze_.y * 80));
+    cv::line(canvas, center, tip, cv::Scalar(0, 255, 0), 2);
+    cv::circle(canvas, tip, 6, cv::Scalar(0, 255, 0), 2);
+
+    // 调试文字：期望 eyes=2 pupil=2（绿色），不足为橙色
+    const bool perfect = (trace_.eyeCount >= 2 && trace_.pupils.size() >= 2);
+    cv::putText(canvas, status_, cv::Point(10, 58), cv::FONT_HERSHEY_SIMPLEX, 0.6,
+                perfect ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 2);
+}
+
+std::string EyeDetector::statusText() const
+{
+    return status_;
+}
