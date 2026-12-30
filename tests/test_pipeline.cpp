@@ -201,7 +201,7 @@ static void testCalibration()
     check(m2.loadCalibration(path), "标定结果可从文件读回");
     check(m2.mapToZone(pt(0.20, -0.15)) == GazeZone::ZONE_2, "读回后映射行为一致");
     check(!m2.usesLegacyCalibration() && m2.hasSpatialCalibration(), "新文件保存九个二维锚点");
-    check(m2.mapToZone(pt(-0.10, -0.15)) == GazeZone::NONE ||
+    check(m2.mapToZone(pt(-0.10, -0.15)) == GazeZone::ZONE_0 ||
           m2.mapToZone(pt(-0.10, -0.15)) == GazeZone::ZONE_0,
           "相邻标定点正中的模糊视线保持当前格或进入待机");
     check(m2.mapToZone(pt(-0.90, -0.90)) == GazeZone::NONE,
