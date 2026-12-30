@@ -201,9 +201,8 @@ static void testCalibration()
     check(m2.loadCalibration(path), "标定结果可从文件读回");
     check(m2.mapToZone(pt(0.20, -0.15)) == GazeZone::ZONE_2, "读回后映射行为一致");
     check(!m2.usesLegacyCalibration() && m2.hasSpatialCalibration(), "新文件保存九个二维锚点");
-    const GazeZone ambiguousZone = m2.mapToZone(pt(-0.10, -0.15));
-    check(isZone(ambiguousZone) || ambiguousZone == GazeZone::NONE,
-          "相邻标定点正中的模糊视线保持当前格或进入待机");
+    check(m2.mapToZone(pt(-0.10, -0.15)) == GazeZone::NONE,
+          "相邻标定点正中的模糊视线不选中任何格");
     check(m2.mapToZone(pt(-0.90, -0.90)) == GazeZone::NONE,
           "远离标定范围的视线不选中角格");
     GazeMapper skewed;
@@ -218,8 +217,10 @@ static void testCalibration()
             skewed.feedCalibrationSample(center);
         }
     }
-    check(skewed.applyCalibration() || !skewed.isCalibrated(),
-          "中值抗异常样本，倾斜分布映射可应用或安全拒绝");
+    check(skewed.applyCalibration() &&
+          skewed.mapToZone(pt(-0.20, -0.15)) == GazeZone::ZONE_0 &&
+          skewed.mapToZone(pt(0.12, 0.06)) == GazeZone::ZONE_4,
+          "中值抵抗异常样本，二维标定识别倾斜分布的目标与中心格");
 
     // v1 真机标定文件的量程通常远小于默认待机区的半径。
     std::ofstream(path) << "# EyeGazePassword calibration v1\n"

@@ -86,7 +86,6 @@ private:
     };
 
     bool configureSpatial(const std::array<GazePoint, 9>& centers);
-    bool fitRegression(const std::array<GazePoint, 9>& centers);
     void rebuildSplits();
     void setCalibratedIdleZone(double x, double y);
 
@@ -114,14 +113,6 @@ private:
     bool   spatialCalibrated_  = false;
     bool   irisCoordinates_    = false;
     std::array<GazePoint, 9> centers_{};
-    mutable GazeZone lastSpatialZone_ = GazeZone::NONE;
-    mutable GazeZone pendingSpatialZone_ = GazeZone::NONE;
-    mutable int pendingSpatialFrames_ = 0;
-    mutable int uncertainSpatialFrames_ = 0;
-    mutable double lastSpatialDistance_ = 0.0;
-    std::array<double, 6> regressionX_{};
-    std::array<double, 6> regressionY_{};
-    bool regressionCalibrated_ = false;
     double scaleX_ = 1.0;
     double scaleY_ = 1.0;
     int    calibTargetIdx_  = 0;    // 正在采第几个点（0..8）

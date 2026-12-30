@@ -17,32 +17,6 @@ double median(std::vector<double> values)
     const auto middle = values.size() / 2;
     return (values[(values.size() - 1) / 2] + values[middle]) * 0.5;
 }
-
-std::array<double, 6> features(double x, double y)
-{
-    return { 1.0, x, y, x * x, x * y, y * y };
-}
-
-bool solve6(double matrix[6][7], std::array<double, 6>& out)
-{
-    for (int col = 0; col < 6; ++col) {
-        int pivot = col;
-        for (int row = col + 1; row < 6; ++row)
-            if (std::abs(matrix[row][col]) > std::abs(matrix[pivot][col])) pivot = row;
-        if (std::abs(matrix[pivot][col]) < 1e-10) return false;
-        if (pivot != col)
-            for (int k = col; k <= 6; ++k) std::swap(matrix[pivot][k], matrix[col][k]);
-        const double scale = matrix[col][col];
-        for (int k = col; k <= 6; ++k) matrix[col][k] /= scale;
-        for (int row = 0; row < 6; ++row) {
-            if (row == col) continue;
-            const double factor = matrix[row][col];
-            for (int k = col; k <= 6; ++k) matrix[row][k] -= factor * matrix[col][k];
-        }
-    }
-    for (int i = 0; i < 6; ++i) out[i] = matrix[i][6];
-    return true;
-}
 }
 
 GazeMapper::GazeMapper(int rows, int cols)
@@ -92,7 +66,6 @@ void GazeMapper::rebuildSplits()
 void GazeMapper::setSplits(const std::vector<double>& xSplit, const std::vector<double>& ySplit)
 {
     spatialCalibrated_ = false;
-    regressionCalibrated_ = false;
     if (!xSplit.empty()) {
         xSplit_ = xSplit;
         std::sort(xSplit_.begin(), xSplit_.end());
@@ -131,37 +104,6 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
         std::fabs(y - idleCenterY_) < idleHalfY_)
         return GazeZone::NONE;
 
-    if (spatialCalibrated_ && regressionCalibrated_) {
-        const double inputDx = (x - centers_[4].x) / scaleX_;
-        const double inputDy = (y - centers_[4].y) / scaleY_;
-        if (inputDx * inputDx + inputDy * inputDy > 2.25)
-            return GazeZone::NONE;
-        const auto f = features(x, y);
-        double predictedX = 0.0, predictedY = 0.0;
-        for (int i = 0; i < 6; ++i) {
-            predictedX += regressionX_[i] * f[i];
-            predictedY += regressionY_[i] * f[i];
-        }
-        const double px = std::max(-1.0, std::min(1.0, predictedX));
-        const double py = std::max(-1.0, std::min(1.0, predictedY));
-        const int c = px < -deadZone_ ? 0 : (px > deadZone_ ? 2 : 1);
-        const int r = py < -deadZone_ ? 0 : (py > deadZone_ ? 2 : 1);
-        if (std::isfinite(px) && std::isfinite(py)) {
-            const GazeZone regressionZone = static_cast<GazeZone>(r * 3 + c);
-            if (!irisCoordinates_) return regressionZone;
-            if (!isZone(lastSpatialZone_)) lastSpatialZone_ = regressionZone;
-            else if (regressionZone == lastSpatialZone_) pendingSpatialFrames_ = 0;
-            else if (regressionZone == pendingSpatialZone_) ++pendingSpatialFrames_;
-            else { pendingSpatialZone_ = regressionZone; pendingSpatialFrames_ = 1; }
-            if (pendingSpatialFrames_ >= 5) {
-                lastSpatialZone_ = regressionZone;
-                pendingSpatialZone_ = GazeZone::NONE;
-                pendingSpatialFrames_ = 0;
-            }
-            return lastSpatialZone_;
-        }
-    }
-
     if (spatialCalibrated_) {
         double nearest = std::numeric_limits<double>::infinity();
         double second = nearest;
@@ -179,59 +121,9 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
             }
         }
         // 丢弃两个目标之间难区分的样本，以及远离全部标定点的样本。
-        const bool confident = nearest <= 0.81 && second - nearest >= 0.12;
-        if (!confident) {
-            if (isZone(lastSpatialZone_) && nearest <= 1.50 && uncertainSpatialFrames_ < 6) {
-                ++uncertainSpatialFrames_;
-                return lastSpatialZone_;
-            }
-            lastSpatialZone_ = GazeZone::NONE;
-            pendingSpatialZone_ = GazeZone::NONE;
-            pendingSpatialFrames_ = 0;
-            ++uncertainSpatialFrames_;
-            return GazeZone::NONE;
-        }
-        uncertainSpatialFrames_ = 0;
-        const GazeZone candidate = static_cast<GazeZone>(winner);
-        if (!irisCoordinates_) {
-            lastSpatialZone_ = candidate;
-            lastSpatialDistance_ = nearest;
-            return candidate;
-        }
-        if (!isZone(lastSpatialZone_)) {
-            lastSpatialZone_ = candidate;
-            lastSpatialDistance_ = nearest;
-            pendingSpatialZone_ = GazeZone::NONE;
-            pendingSpatialFrames_ = 0;
-            return candidate;
-        }
-        if (candidate == lastSpatialZone_) {
-            lastSpatialDistance_ = nearest;
-            pendingSpatialZone_ = GazeZone::NONE;
-            pendingSpatialFrames_ = 0;
-            return lastSpatialZone_;
-        }
-        const double currentDx = (x - centers_[zoneIndex(lastSpatialZone_)].x) / scaleX_;
-        const double currentDy = (y - centers_[zoneIndex(lastSpatialZone_)].y) / scaleY_;
-        const double currentDistance = currentDx * currentDx + currentDy * currentDy;
-        if (nearest >= currentDistance * 0.86) {
-            pendingSpatialZone_ = GazeZone::NONE;
-            pendingSpatialFrames_ = 0;
-            return lastSpatialZone_;
-        }
-        if (candidate != pendingSpatialZone_) {
-            pendingSpatialZone_ = candidate;
-            pendingSpatialFrames_ = 1;
-            return lastSpatialZone_;
-        }
-        ++pendingSpatialFrames_;
-        if (pendingSpatialFrames_ >= 5) {
-            lastSpatialZone_ = candidate;
-            lastSpatialDistance_ = nearest;
-            pendingSpatialZone_ = GazeZone::NONE;
-            pendingSpatialFrames_ = 0;
-        }
-        return lastSpatialZone_;    }
+        return nearest <= 0.81 && second - nearest >= 0.12
+             ? static_cast<GazeZone>(winner) : GazeZone::NONE;
+    }
 
     int c = 0;
     for (double s : xSplit_) if (x > s) ++c;
@@ -398,36 +290,9 @@ bool GazeMapper::configureSpatial(const std::array<GazePoint, 9>& centers)
     scaleX_ = scaleX;
     scaleY_ = scaleY;
     spatialCalibrated_ = true;
-    regressionCalibrated_ = fitRegression(centers);
     calibrated_  = true;
     legacyCalibration_ = false;
     return true;
-}
-
-bool GazeMapper::fitRegression(const std::array<GazePoint, 9>& centers)
-{
-    double normalX[6][7]{};
-    double normalY[6][7]{};
-    for (int index = 0; index < static_cast<int>(centers.size()); ++index) {
-        const auto& center = centers[static_cast<std::size_t>(index)];
-        const auto f = features(center.x, center.y);
-        const double targetX = static_cast<double>(index % 3 - 1);
-        const double targetY = static_cast<double>(index / 3 - 1);
-        for (int i = 0; i < 6; ++i) {
-            for (int j = 0; j < 6; ++j) {
-                normalX[i][j] += f[i] * f[j];
-                normalY[i][j] += f[i] * f[j];
-            }
-            normalX[i][6] += f[i] * targetX;
-            normalY[i][6] += f[i] * targetY;
-        }
-    }
-    // Ridge regularization keeps the quadratic map stable when nine points are nearly collinear.
-    for (int i = 1; i < 6; ++i) {
-        normalX[i][i] += 0.001;
-        normalY[i][i] += 0.001;
-    }
-    return solve6(normalX, regressionX_) && solve6(normalY, regressionY_);
 }
 
 void GazeMapper::setCalibratedIdleZone(double x, double y)
