@@ -61,6 +61,9 @@ void EyeDetector::resetAutoRange()
     biasX_ = 0.f;
     biasY_ = 0.f;
     validFrameIdx_ = 0;
+    gazeWindow_ = {};
+    gazeWindowCount_ = 0;
+    gazeWindowNext_ = 0;
 }
 
 void EyeDetector::setAutoRange(bool on)
@@ -540,6 +543,20 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
             raw.x = std::max(-1.f, std::min(1.f, raw.x / ax * g));
             raw.y = std::max(-1.f, std::min(1.f, raw.y / ay * g));
         }
+
+        gazeWindow_[gazeWindowNext_] = raw;
+        gazeWindowNext_ = (gazeWindowNext_ + 1) % static_cast<int>(gazeWindow_.size());
+        gazeWindowCount_ = std::min(gazeWindowCount_ + 1, static_cast<int>(gazeWindow_.size()));
+        std::array<float, 5> xs{};
+        std::array<float, 5> ys{};
+        for (int i = 0; i < gazeWindowCount_; ++i) {
+            xs[i] = gazeWindow_[i].x;
+            ys[i] = gazeWindow_[i].y;
+        }
+        std::sort(xs.begin(), xs.begin() + gazeWindowCount_);
+        std::sort(ys.begin(), ys.begin() + gazeWindowCount_);
+        raw.x = xs[gazeWindowCount_ / 2];
+        raw.y = ys[gazeWindowCount_ / 2];
 
         // 指数滑动平均：压掉单帧瞳孔抖动
         const float a = static_cast<float>(std::max(0.05, std::min(0.95, param_.smoothAlpha)));

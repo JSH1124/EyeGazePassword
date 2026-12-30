@@ -121,9 +121,43 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
             }
         }
         // 丢弃两个目标之间难区分的样本，以及远离全部标定点的样本。
-        return nearest <= 0.81 && second - nearest >= 0.12
-             ? static_cast<GazeZone>(winner) : GazeZone::NONE;
-    }
+        const bool confident = nearest <= 0.81 && second - nearest >= 0.12;
+        if (!confident) {
+            if (isZone(lastSpatialZone_) && nearest <= 1.50 && uncertainSpatialFrames_ < 6) {
+                ++uncertainSpatialFrames_;
+                return lastSpatialZone_;
+            }
+            lastSpatialZone_ = GazeZone::NONE;
+            pendingSpatialZone_ = GazeZone::NONE;
+            pendingSpatialFrames_ = 0;
+            ++uncertainSpatialFrames_;
+            return GazeZone::NONE;
+        }
+        uncertainSpatialFrames_ = 0;
+        const GazeZone candidate = static_cast<GazeZone>(winner);
+        if (!isZone(lastSpatialZone_)) {
+            lastSpatialZone_ = candidate;
+            pendingSpatialZone_ = GazeZone::NONE;
+            pendingSpatialFrames_ = 0;
+            return candidate;
+        }
+        if (candidate == lastSpatialZone_) {
+            pendingSpatialZone_ = GazeZone::NONE;
+            pendingSpatialFrames_ = 0;
+            return lastSpatialZone_;
+        }
+        if (candidate != pendingSpatialZone_) {
+            pendingSpatialZone_ = candidate;
+            pendingSpatialFrames_ = 1;
+            return lastSpatialZone_;
+        }
+        ++pendingSpatialFrames_;
+        if (pendingSpatialFrames_ >= 2) {
+            lastSpatialZone_ = candidate;
+            pendingSpatialZone_ = GazeZone::NONE;
+            pendingSpatialFrames_ = 0;
+        }
+        return lastSpatialZone_;    }
 
     int c = 0;
     for (double s : xSplit_) if (x > s) ++c;
