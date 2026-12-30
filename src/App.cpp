@@ -559,7 +559,9 @@ int App::run(int argc, char** argv)
 
         UIState us;
         us.passwordMode  = passwordMode_;
-        us.aimingZone    = tracker_.getCurrentZone();
+        // 高亮显示本帧有效的注视分区。停留确认仍由 tracker 决定，
+        // 这里只修复密码模式下 tracker 短暂重置时高亮消失的问题。
+        us.aimingZone    = isZone(zone) ? zone : tracker_.getCurrentZone();
         us.holdProgress  = tracker_.holdProgress();
         us.confirmedZone = (st == TrackStatus::SELECT_CONFIRMED)
                          ? tracker_.getConfirmedZone() : GazeZone::NONE;
