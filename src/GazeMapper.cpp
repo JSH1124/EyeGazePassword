@@ -135,6 +135,10 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
         }
         uncertainSpatialFrames_ = 0;
         const GazeZone candidate = static_cast<GazeZone>(winner);
+        if (!irisCoordinates_) {
+            lastSpatialZone_ = candidate;
+            return candidate;
+        }
         if (!isZone(lastSpatialZone_)) {
             lastSpatialZone_ = candidate;
             pendingSpatialZone_ = GazeZone::NONE;
