@@ -34,6 +34,7 @@ bool EyeDetector::load(const std::string& cascadeDir)
         try {
             faceDnn_ = cv::FaceDetectorYN::create(faceModelPath, "", cv::Size(320, 320),
                                                   0.55f, 0.35f, 5000);
+            if (faceDnn_) std::cout << "[INFO] YuNet face detector loaded\n" << std::flush;
         } catch (const cv::Exception& error) {
             std::cerr << "[WARN] YuNet face model unavailable: " << error.what() << '\n';
         }

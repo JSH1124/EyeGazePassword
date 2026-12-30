@@ -559,10 +559,14 @@ int App::run(int argc, char** argv)
                          ? tracker_.getConfirmedZone() : GazeZone::NONE;
         us.pinMask       = password_.maskedInput();
         us.statusLine    = buildStatusLine();
-        if (usesIris && !mapper_.isCalibrated() && !mapper_.isCalibrating() && !password_.isFull())
-            us.statusLine = detector_->faceVisible()
-                          ? "Face found. Press C to calibrate gaze selection."
-                          : "NO FACE -- move whole face into camera view";
+        if (usesIris && !mapper_.isCalibrated() && !mapper_.isCalibrating() && !password_.isFull()) {
+            if (!detector_->faceVisible())
+                us.statusLine = "NO FACE -- move whole face into camera view";
+            else if (detector_->statusText().find("eyes=2 pupil=2") == std::string::npos)
+                us.statusLine = "Face found -- keep both eyes and chin visible";
+            else
+                us.statusLine = "Face and eyes found. Press C to calibrate gaze selection.";
+        }
         if (mapper_.calibrationFailed())
             us.statusLine = "Calibration failed: keep still, follow dot, press C to retry";
         us.calibrating   = mapper_.isCalibrating();

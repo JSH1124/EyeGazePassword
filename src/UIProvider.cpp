@@ -226,6 +226,12 @@ void UIProvider::drawFramingGuide(cv::Mat& canvas, const UIState& state)
     if (org.x < 6) org.x = 6;
     cv::putText(canvas, msg, org, cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(0, 0, 0), 5);
     cv::putText(canvas, msg, org, cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(0, 165, 255), 2);
+    const cv::Rect guide(canvas.cols / 5, canvas.rows / 7,
+                         canvas.cols * 3 / 5, canvas.rows * 5 / 7);
+    cv::rectangle(canvas, guide, cv::Scalar(0, 165, 255), 2, cv::LINE_AA);
+    cv::putText(canvas, "include eyes and chin inside this frame",
+                cv::Point(guide.x + 10, guide.y + guide.height - 12),
+                cv::FONT_HERSHEY_SIMPLEX, 0.52, cv::Scalar(0, 165, 255), 2);
 }
 
 void UIProvider::render(cv::Mat& canvas, const UIState& state)
