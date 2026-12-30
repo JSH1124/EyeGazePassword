@@ -374,6 +374,12 @@ int App::run(int argc, char** argv)
         } else {
             detector_->setAutoRange(true);
             std::cout << "[WARN] cannot load calibration file: " << opt.loadCalib << "\n" << std::flush;
+            if (!opt.headless && !opt.simulate && opt.videoPath.empty()) {
+                std::cout << "[INFO] calibration profile rejected; restarting nine-point calibration\n" << std::flush;
+                opt.calibrate = true;
+                opt.saveCalib = opt.loadCalib;
+                opt.loadCalib.clear();
+            }
         }
     }
     if (opt.calibrate) {

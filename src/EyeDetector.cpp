@@ -276,8 +276,11 @@ bool EyeDetector::measureIris(const cv::Mat& frame, const cv::Mat& gray, const c
         const cv::Point2f refined = refineIris(gray, iris, radius);
         const cv::Point2f delta = refined - middle;
         const float x = 2.f * delta.dot(u) / width;
-        const float y = 2.f * delta.dot(v) / width;
-        if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 0.99f || std::abs(y) > 0.55f) continue;
+        // 竖直视线的物理位移受眼睛开合高度限制。用眼睑开合归一化，
+        // 避免直接除以眼宽导致上下三格的量程被压扁。
+        const float verticalScale = std::max(width * 0.18f, opening * 0.72f);
+        const float y = delta.dot(v) / verticalScale;
+        if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 0.99f || std::abs(y) > 0.95f) continue;
         trace_.pupils.push_back(refined);
         gaze += cv::Point2f(x, y);
         ++validEyes;

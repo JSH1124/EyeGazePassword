@@ -260,6 +260,13 @@ bool GazeMapper::configureSpatial(const std::array<GazePoint, 9>& centers)
     const double minimumX = irisCoordinates_ ? 0.0035 : 0.006;
     const double minimumY = irisCoordinates_ ? 0.0030 : 0.004;
     if (scaleX < minimumX || scaleY < minimumY) return false;
+    const double xGap0 = colX[1] - colX[0];
+    const double xGap1 = colX[2] - colX[1];
+    const double yGap0 = rowY[1] - rowY[0];
+    const double yGap1 = rowY[2] - rowY[1];
+    if (irisCoordinates_ &&
+        (xGap0 < 0.008 || xGap1 < 0.008 || yGap0 < 0.008 || yGap1 < 0.008))
+        return false;
     for (std::size_t i = 0; i < centers.size(); ++i) {
         for (std::size_t j = i + 1; j < centers.size(); ++j) {
             const double dx = (centers[i].x - centers[j].x) / scaleX;

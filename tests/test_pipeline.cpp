@@ -265,12 +265,12 @@ static void testCalibration()
           "丢检间隔过长时清空当前点，不跳过目标");
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
-            const auto sample = pt((c - 1) * 0.005, (r - 1) * 0.0035);
+            const auto sample = pt((c - 1) * 0.012, (r - 1) * 0.010);
             iris.feedCalibrationSample(sample);
             iris.feedCalibrationSample(sample);
         }
     }
-    check(iris.applyCalibration() && iris.mapToZone(pt(-0.005, -0.0035)) == GazeZone::ZONE_0,
+    check(iris.applyCalibration() && iris.mapToZone(pt(-0.012, -0.010)) == GazeZone::ZONE_0,
           "低噪微小量程的虹膜标定仍能区分 1 号格");
     check(iris.saveCalibration(path, true) && !m2.loadCalibration(path),
           "虹膜标定不会加载到旧版 Haar 坐标");
