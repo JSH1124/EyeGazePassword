@@ -137,15 +137,26 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
         const GazeZone candidate = static_cast<GazeZone>(winner);
         if (!irisCoordinates_) {
             lastSpatialZone_ = candidate;
+            lastSpatialDistance_ = nearest;
             return candidate;
         }
         if (!isZone(lastSpatialZone_)) {
             lastSpatialZone_ = candidate;
+            lastSpatialDistance_ = nearest;
             pendingSpatialZone_ = GazeZone::NONE;
             pendingSpatialFrames_ = 0;
             return candidate;
         }
         if (candidate == lastSpatialZone_) {
+            lastSpatialDistance_ = nearest;
+            pendingSpatialZone_ = GazeZone::NONE;
+            pendingSpatialFrames_ = 0;
+            return lastSpatialZone_;
+        }
+        const double currentDx = (x - centers_[zoneIndex(lastSpatialZone_)].x) / scaleX_;
+        const double currentDy = (y - centers_[zoneIndex(lastSpatialZone_)].y) / scaleY_;
+        const double currentDistance = currentDx * currentDx + currentDy * currentDy;
+        if (nearest >= currentDistance * 0.86) {
             pendingSpatialZone_ = GazeZone::NONE;
             pendingSpatialFrames_ = 0;
             return lastSpatialZone_;
@@ -156,8 +167,9 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
             return lastSpatialZone_;
         }
         ++pendingSpatialFrames_;
-        if (pendingSpatialFrames_ >= 2) {
+        if (pendingSpatialFrames_ >= 5) {
             lastSpatialZone_ = candidate;
+            lastSpatialDistance_ = nearest;
             pendingSpatialZone_ = GazeZone::NONE;
             pendingSpatialFrames_ = 0;
         }

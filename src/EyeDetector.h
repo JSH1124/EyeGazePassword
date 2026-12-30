@@ -137,7 +137,7 @@ private:
 
     // 平滑与丢眼保持
     cv::Point2f smoothGaze_{ 0.f, 0.f };
-    std::array<cv::Point2f, 5> gazeWindow_{};
+    std::array<cv::Point2f, 7> gazeWindow_{};
     int gazeWindowCount_ = 0;
     int gazeWindowNext_ = 0;
     int         framesLostEyes_ = 0;
