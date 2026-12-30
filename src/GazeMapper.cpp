@@ -121,7 +121,9 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
             }
         }
         // 丢弃两个目标之间难区分的样本，以及远离全部标定点的样本。
-        return nearest <= 0.81 && second - nearest >= 0.12
+        const double maxDistance = irisCoordinates_ ? 1.20 : 0.81;
+        const double minGap = irisCoordinates_ ? 0.02 : 0.12;
+        return nearest <= maxDistance && second - nearest >= minGap
              ? static_cast<GazeZone>(winner) : GazeZone::NONE;
     }
 
