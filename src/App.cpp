@@ -280,6 +280,18 @@ int App::run(int argc, char** argv)
         std::cerr << "[ERROR] --headless requires --video or --simulate\n";
         return 2;
     }
+    if (!opt.headless && !opt.simulate && opt.videoPath.empty() &&
+        !opt.calibrate && opt.loadCalib.empty()) {
+        const std::string profile = executableDir() + "/iris-profile.txt";
+        if (std::ifstream(profile, std::ios::binary).good()) {
+            opt.loadCalib = profile;
+            std::cout << "[INFO] loading iris profile: " << profile << '\n' << std::flush;
+        } else {
+            opt.calibrate = true;
+            opt.saveCalib = profile;
+            std::cout << "[INFO] no iris profile found; starting nine-point calibration\n" << std::flush;
+        }
+    }
     if (opt.headless && opt.simulate && opt.maxFrames == 0) {
         if (opt.calibrate) {
             const int samples = opt.calibSamples > 0 ? opt.calibSamples : 15;
@@ -316,6 +328,7 @@ int App::run(int argc, char** argv)
         EyeDetector::CalibParam p = ed->calibParam();
         p.gain        = opt.gain;
         p.smoothAlpha = opt.smooth;
+        p.preprocess = 2;
         ed->setCalibParam(p);
         ed->setUseIris(opt.useIris);
         detector_.reset(ed);
@@ -547,7 +560,9 @@ int App::run(int argc, char** argv)
         us.pinMask       = password_.maskedInput();
         us.statusLine    = buildStatusLine();
         if (usesIris && !mapper_.isCalibrated() && !mapper_.isCalibrating() && !password_.isFull())
-            us.statusLine = "Iris tracking ready. Press C to calibrate gaze selection.";
+            us.statusLine = detector_->faceVisible()
+                          ? "Face found. Press C to calibrate gaze selection."
+                          : "NO FACE -- move whole face into camera view";
         if (mapper_.calibrationFailed())
             us.statusLine = "Calibration failed: keep still, follow dot, press C to retry";
         us.calibrating   = mapper_.isCalibrating();

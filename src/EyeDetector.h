@@ -48,7 +48,7 @@ public:
         // ---- 以下三项由"真实抓拍帧对照实验"定出来（详见 tests/tune_face.cpp）----
         // 原 demo 用 minNeighbors=5，在"低头看屏幕 + 逆光"场景下几乎检不出脸；
         // 实测 minNeighbors=3 时 4/4 张真实帧都能检出
-        int    faceMinNeighbors = 3;
+        int    faceMinNeighbors = 2;
         int    eyeMinNeighbors  = 3;   // 眼睛同样放宽（原 demo 为 4）
         // 预处理：0=原始灰度  1=equalizeHist  2=CLAHE
         // 实测在逆光场景下 equalizeHist 反而降低检出率，原始灰度最好
@@ -65,7 +65,7 @@ public:
         // ---- 性能（实测 640x480 跑两个级联只有约 1 fps，必须先降采样）----
         // 级联只在缩小的图上跑（粗定位），瞳孔仍在【原分辨率】图上精定位，
         // 这样速度提升 4 倍而瞳孔精度不损失。
-        int    detectWidth = 320;     // 0 或 >= 原宽 表示不缩放
+        int    detectWidth = 480;     // 0 或 >= 原宽 表示不缩放
 
         // ---- 人脸框复用（检测+跟踪的轻量替代，显著提速）----
         // 主路检不出脸时，若上一次检到的框还很新（<= reuseFaceFrames 帧），
@@ -121,6 +121,7 @@ private:
     cv::CascadeClassifier faceFallbackCascade_;  // 回退：frontalface_default
     cv::CascadeClassifier eyeCascade_;           // 戴眼镜专用眼睛分类器
     cv::CascadeClassifier eyeFallbackCascade_;   // 通用眼睛分类器（补漏用）
+    cv::Ptr<cv::FaceDetectorYN> faceDnn_;
     cv::dnn::Net irisModel_;
     bool useIris_ = true;
     cv::Rect2f irisFace_;

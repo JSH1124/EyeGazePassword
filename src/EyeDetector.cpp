@@ -28,6 +28,16 @@ bool EyeDetector::load(const std::string& cascadeDir)
     eyeFallbackCascade_.load(cascadeDir + "/haarcascade_eye.xml");
 
     loaded_ = okFace && !eyeCascade_.empty();
+    faceDnn_.release();
+    const std::string faceModelPath = cascadeDir + "/../models/face_detection_yunet_2023mar.onnx";
+    if (std::ifstream(faceModelPath, std::ios::binary)) {
+        try {
+            faceDnn_ = cv::FaceDetectorYN::create(faceModelPath, "", cv::Size(320, 320),
+                                                  0.55f, 0.35f, 5000);
+        } catch (const cv::Exception& error) {
+            std::cerr << "[WARN] YuNet face model unavailable: " << error.what() << '\n';
+        }
+    }
     irisModel_ = {};
     irisFace_ = {};
     const std::string modelPath = cascadeDir + "/../models/face_landmarker.onnx";
@@ -339,7 +349,26 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
     std::vector<cv::Rect> faces;
     const bool canReuseBox = hasLastFace_ && (lastFaceAge_ < param_.detectInterval);
 
-    if (canReuseBox) {
+    cv::Mat dnnFaces;
+    if (faceDnn_) {
+        faceDnn_->setInputSize(frame.size());
+        faceDnn_->detect(frame, dnnFaces);
+    }
+
+    if (dnnFaces.rows > 0) {
+        int best = 0;
+        for (int i = 1; i < dnnFaces.rows; ++i) {
+            if (dnnFaces.at<float>(i, 2) * dnnFaces.at<float>(i, 3) >
+                dnnFaces.at<float>(best, 2) * dnnFaces.at<float>(best, 3)) best = i;
+        }
+        const auto& row = dnnFaces.row(best);
+        faceFull = cv::Rect(cvRound(row.at<float>(0)), cvRound(row.at<float>(1)),
+                            cvRound(row.at<float>(2)), cvRound(row.at<float>(3))) &
+                   cv::Rect(0, 0, frame.cols, frame.rows);
+        haveFace = faceFull.width > 20 && faceFull.height > 20;
+        lastFacePath_ = 3; // YuNet
+        freshFaceDetection = haveFace;
+    } else if (canReuseBox) {
         // 隔帧跳检：这一帧连级联都不跑，直接用上次的框
         faceFull = lastFaceBox_;
         haveFace = true;
@@ -363,7 +392,7 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
         faceFull = lastFaceBox_;
         haveFace = true;
         lastFacePath_ = 2;
-    } else if (!haveFace && hasFallback_ && param_.useFallbackCascade && (lastFaceAge_ % 3 == 0)) {
+    } else if (!haveFace && hasFallback_ && param_.useFallbackCascade) {
         // 回退级联：实测对"低头看屏幕 / 逆光 / 下巴出画"这类困难帧有效
         // 每 3 帧才试一次，避免"完全没人"时每帧都白跑一遍
         cv::Mat detClahe;
@@ -534,7 +563,7 @@ bool EyeDetector::detectGaze(const cv::Mat& frame, GazePoint& outPoint)
         status_ = trace_.faceFound
                 ? ("eyes=" + std::to_string(trace_.eyeCount) +
                    " pupil=" + std::to_string(trace_.pupils.size()) +
-                   (usesIris() ? " iris" : (lastFacePath_ ? " fb" : "")))
+                   (usesIris() ? " iris" : (lastFacePath_ == 3 ? " yunet" : (lastFacePath_ ? " fb" : ""))))
                 : "eyes=0 pupil=0";
         return true;
     }
