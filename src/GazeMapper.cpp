@@ -132,6 +132,10 @@ GazeZone GazeMapper::mapToZone(const GazePoint& pt) const
         return GazeZone::NONE;
 
     if (spatialCalibrated_ && regressionCalibrated_) {
+        const double inputDx = (x - centers_[4].x) / scaleX_;
+        const double inputDy = (y - centers_[4].y) / scaleY_;
+        if (inputDx * inputDx + inputDy * inputDy > 2.25)
+            return GazeZone::NONE;
         const auto f = features(x, y);
         double predictedX = 0.0, predictedY = 0.0;
         for (int i = 0; i < 6; ++i) {
