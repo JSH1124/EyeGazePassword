@@ -153,12 +153,12 @@ EyeGazePassword.exe --headless --video data\test.avi
 ### 单元测试
 
 ```bat
-tests\build_test.bat     :: 业务逻辑单测（映射/停留判定/防抖/密码/标定）→ 87 项全过
+tests\build_test.bat     :: 业务逻辑单测（映射/停留判定/防抖/密码/标定）→ 95 项全过
 tests\build_det.bat path\to\face.jpg  :: 用指定正面人脸图验证视觉检测器
 tests\build_ui.bat       :: 界面渲染测试（三种状态出图）
 ```
 
-`tests\build_test.bat` 会打印 `通过 87 项，失败 0 项`。无窗口统计中的 `reliable_gaze_frames` 为当前有有效瞳孔观测的帧数，排除短时丢检保持值。使用假检测器时，帧统计只反映模拟流程。
+`tests\build_test.bat` 会打印 `通过 95 项，失败 0 项`。无窗口统计中的 `reliable_gaze_frames` 为当前有有效瞳孔观测的帧数，排除短时丢检保持值。使用假检测器时，帧统计只反映模拟流程。
 
 ---
 
@@ -175,7 +175,7 @@ EyeGazePassword/
 │   ├── GazeTypes.h                 高层抽象数据类型（不依赖 OpenCV）
 │   ├── EyeFrameSource.h/.cpp       图像源抽象
 │   ├── IGazeDetector.h             检测器纯抽象接口
-│   ├── EyeDetector.h/.cpp          人脸+人眼+瞳孔+视线（Haar 实现）
+│   ├── EyeDetector.h/.cpp          YuNet 人脸 DNN、Haar 眼睛级联、虹膜关键点与视线
 │   ├── FakeDetector.h              假检测器（无摄像头演示/回归测试）
 │   ├── GazeMapper.h/.cpp           注视点 → 九宫格（含 E1 九点标定）
 │   ├── GazeStateTracker.h/.cpp     停留判定与防抖（时序抽象）
@@ -221,7 +221,7 @@ x64\Debug\EyeGazePassword.exe --simulate --headless --password-mode --frames 300
 
 :: 3. 单测全过
 tests\build_test.bat
-::   → 通过 87 项，失败 0 项
+::   → 通过 95 项，失败 0 项
 
 :: 4. 真机演示（有摄像头时）
 x64\Debug\EyeGazePassword.exe --password-mode

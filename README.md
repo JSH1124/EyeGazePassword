@@ -30,6 +30,6 @@ Windows x64。用 Visual Studio 2022/2026 打开 EyeGazePassword.sln，选择 x6
 .\EyeGazePassword.exe --headless --video data\test.avi
 ~~~
 
-参考起始工程为[庞志勇老师提供的 EyeGazePassword Demo](https://github.com/zhiyongpang88888/EyeGazePassword)。
+参考起始工程为[庞志勇老师提供的 EyeGazePassword Demo](https://github.com/zhiyongpang88888/EyeGazePassword)。本优化版仓库为 https://github.com/JSH1124/EyeGazePassword。
 
 微位移对照实验见 [tests/README.md](tests/README.md)。模型来源与许可见 [data/models/README.md](data/models/README.md)。虹膜和 Haar 标定文件使用不同坐标，首次换算法需重新标定。
